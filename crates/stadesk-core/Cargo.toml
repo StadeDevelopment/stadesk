@@ -6,7 +6,7 @@ license.workspace = true
 publish.workspace = true
 
 [package.metadata.stade-core]
-revision = "60efbb0a0895037302250b8c5c75defa660c7420"
+revision = "203d6d2e1de34179c991e5eef4c160d9a01abe7b"
 
 [dependencies]
 stade-core = { version = "0.1.0", path = "../../../stade-core/crates/stade-core" }

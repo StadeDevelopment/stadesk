@@ -12,4 +12,4 @@ pub use stade_core::{
     ResponderAwaitingFinish, SessionCipher, SessionOpener, SessionSealer, StaDeskId, wire,
 };
 
-pub use stade_core::fill_random;
+pub use stade_core::{Blake2b256Hasher, fill_random};

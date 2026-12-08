@@ -3,8 +3,7 @@ use std::fs::{File, OpenOptions};
 use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
 
-use blake2::{Blake2b256, Digest};
-use stadesk_core::{PublicIdentity, StaDeskId};
+use stadesk_core::{Blake2b256Hasher, PublicIdentity, StaDeskId};
 
 const ID_TEXT_LEN: usize = 22;
 const DIGEST_LEN: usize = 32;
@@ -19,10 +18,10 @@ pub enum PinCheck {
 }
 
 fn digest(identity: &PublicIdentity) -> [u8; DIGEST_LEN] {
-    let mut hasher = Blake2b256::new();
+    let mut hasher = Blake2b256Hasher::default();
     hasher.update(PIN_DOMAIN);
     hasher.update(identity.encode());
-    hasher.finalize().into()
+    hasher.digest_and_reset()
 }
 
 pub struct PinStore {
@@ -111,6 +110,16 @@ pub fn default_path(data_dir: &Path) -> PathBuf {
 mod tests {
     use super::*;
     use stadesk_core::Identity;
+
+    #[test]
+    fn pin_digest_keeps_the_domain_prefixed_blake2b_256_value() {
+        let identity = Identity::generate().unwrap();
+        let mut joined = PIN_DOMAIN.to_vec();
+        joined.extend_from_slice(identity.public().encode());
+        let mut hasher = Blake2b256Hasher::default();
+        hasher.update(&joined);
+        assert_eq!(digest(identity.public()), hasher.digest_and_reset());
+    }
 
     fn temporary(name: &str) -> PathBuf {
         let mut random = [0u8; 8];

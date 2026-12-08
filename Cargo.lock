@@ -4476,7 +4476,6 @@ dependencies = [
 name = "stadesk-net"
 version = "0.1.0"
 dependencies = [
- "blake2",
  "quinn",
  "rcgen",
  "stadesk-core",
@@ -4489,7 +4488,6 @@ dependencies = [
 name = "stadesk-server"
 version = "0.1.0"
 dependencies = [
- "blake2",
  "quinn",
  "stadesk-core",
  "stadesk-net",

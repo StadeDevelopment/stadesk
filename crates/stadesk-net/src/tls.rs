@@ -3,7 +3,6 @@ use std::str::FromStr;
 use std::sync::Arc;
 use std::time::Duration;
 
-use blake2::{Blake2b256, Digest};
 use quinn::crypto::rustls::{QuicClientConfig, QuicServerConfig};
 use quinn::rustls::client::danger::{
     HandshakeSignatureValid, ServerCertVerified, ServerCertVerifier,
@@ -14,7 +13,7 @@ use quinn::rustls::pki_types::{
 };
 use quinn::rustls::{self, DigitallySignedStruct, SignatureScheme};
 use quinn::{IdleTimeout, TransportConfig};
-use stadesk_core::SERVER_FINGERPRINT_LEN;
+use stadesk_core::{Blake2b256Hasher, SERVER_FINGERPRINT_LEN};
 use zeroize::Zeroizing;
 
 use crate::error::NetError;
@@ -33,10 +32,10 @@ pub struct ServerFingerprint([u8; SERVER_FINGERPRINT_LEN]);
 
 impl ServerFingerprint {
     pub fn of_certificate(certificate_der: &[u8]) -> Self {
-        let mut hasher = Blake2b256::new();
+        let mut hasher = Blake2b256Hasher::default();
         hasher.update(CERTIFICATE_FINGERPRINT_DOMAIN);
         hasher.update(certificate_der);
-        Self(hasher.finalize().into())
+        Self(hasher.digest_and_reset())
     }
 
     pub fn as_bytes(&self) -> &[u8; SERVER_FINGERPRINT_LEN] {
@@ -274,6 +273,18 @@ impl ServerCertVerifier for CertificateVerifier {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn certificate_fingerprint_matches_the_existing_blake2b_256_value() {
+        let fingerprint = ServerFingerprint::of_certificate(b"synthetic certificate der");
+        let expected = "dac5d9b56721742ab20cacb5a26a00a4c7e0c966830f975af5636fee11562994";
+        let actual: String = fingerprint
+            .as_bytes()
+            .iter()
+            .map(|byte| format!("{byte:02x}"))
+            .collect();
+        assert_eq!(actual, expected);
+    }
 
     #[test]
     fn fingerprint_text_round_trips_and_has_grouped_shape() {

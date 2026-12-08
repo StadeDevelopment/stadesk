@@ -29,6 +29,7 @@ export type Settings = {
 
 export type Overview = {
   id: string;
+  publicIdentity: string;
   oneTimePassword: string;
   hostStatus: HostStatus;
   settings: Settings;
@@ -65,7 +66,8 @@ export const api = {
   takeStartupTarget: () => invoke<string | null>("take_startup_target"),
   respondRequest: (requestId: number, accept: boolean, trust: boolean) =>
     invoke<void>("respond_request", { requestId, accept, trust }),
-  connect: (target: string, password: string) => invoke<Connected>("connect_to", { target, password }),
+  connect: (target: string, password: string, peerIdentity?: string) =>
+    invoke<Connected>("connect_to", { target, password, peerIdentity }),
   attachStream: (sessionId: number, channel: Channel<ArrayBuffer>) =>
     invoke<void>("attach_stream", { sessionId, channel }),
   sendInput: (sessionId: number, events: InputMessage[]) => invoke<void>("send_input", { sessionId, events }),

@@ -4400,6 +4400,7 @@ dependencies = [
  "hkdf",
  "ml-dsa",
  "ml-kem",
+ "security-framework",
  "shake",
  "subtle",
  "thiserror 2.0.21",
@@ -4415,14 +4416,17 @@ dependencies = [
  "quinn",
  "serde",
  "serde_json",
+ "stade-core",
  "stadesk-core",
  "stadesk-desktop",
  "stadesk-net",
  "stadesk-session",
+ "subtle",
  "tauri",
  "tauri-build",
  "tauri-plugin-updater",
  "tokio",
+ "zeroize",
 ]
 
 [[package]]

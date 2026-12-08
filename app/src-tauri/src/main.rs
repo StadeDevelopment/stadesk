@@ -36,9 +36,17 @@ fn main() {
             let store = Store::new(app.path().app_data_dir()?)?;
             let config = store.load_config()?;
             let identity = store.load_or_create_identity()?;
+            let viewer_pins = store.load_viewer_pins(&identity)?;
             let mut gate = AccessGate::new(config.methods.into())?;
             config.apply_to(&mut gate);
-            app.manage(AppState::new(store, identity, config, gate, target.clone()));
+            app.manage(AppState::new(
+                store,
+                identity,
+                config,
+                gate,
+                target.clone(),
+                viewer_pins,
+            ));
             tauri::async_runtime::spawn(host::restart(app.handle().clone()));
             tauri::async_runtime::spawn(update::watch(app.handle().clone()));
             Ok(())

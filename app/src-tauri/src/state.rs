@@ -49,6 +49,7 @@ pub struct AppState {
     pub store: Store,
     pub identity: Arc<Identity>,
     pub config: Mutex<Config>,
+    pub viewer_pins: Mutex<Vec<PublicIdentity>>,
     pub gate: Arc<Mutex<AccessGate>>,
     pub host: tokio::sync::Mutex<Option<RunningHost>>,
     pub host_status: Mutex<HostStatusView>,
@@ -65,11 +66,13 @@ impl AppState {
         config: Config,
         gate: AccessGate,
         startup_target: Option<String>,
+        viewer_pins: Vec<PublicIdentity>,
     ) -> Self {
         Self {
             store,
             identity: Arc::new(identity),
             config: Mutex::new(config),
+            viewer_pins: Mutex::new(viewer_pins),
             gate: Arc::new(Mutex::new(gate)),
             host: tokio::sync::Mutex::new(None),
             host_status: Mutex::new(HostStatusView::NotConfigured),
@@ -96,6 +99,22 @@ impl AppState {
         updated.apply_to(&mut lock(&self.gate));
         *config = updated.clone();
         Ok(updated)
+    }
+
+    pub fn save_viewer_pin(&self, peer: &PublicIdentity) -> Result<(), crate::error::UiError> {
+        let mut pins = lock(&self.viewer_pins);
+        if let Some(saved) = pins.iter().find(|pin| pin.id() == peer.id()) {
+            return if saved == peer {
+                Ok(())
+            } else {
+                Err(crate::error::UiError::new("identityMismatch"))
+            };
+        }
+        let mut updated = pins.clone();
+        updated.push(peer.clone());
+        self.store.save_viewer_pins(&self.identity, &updated)?;
+        *pins = updated;
+        Ok(())
     }
 
     pub fn trust(&self, peer: &PublicIdentity) -> std::io::Result<()> {

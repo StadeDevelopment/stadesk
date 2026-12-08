@@ -116,6 +116,7 @@ function Sidebar({
 }: Props & { settingsOpen: boolean; onToggleSettings: () => void }) {
   const t = useT();
   const methods = overview.settings.methods;
+  const publicIdentityCopy = useCopy();
   const status = overview.hostStatus;
   return (
     <aside className="sidebar">
@@ -128,6 +129,9 @@ function Sidebar({
       </div>
       <h2 className="title-small section-title">{t("thisDevice")}</h2>
       <CopyCard icon="desktop" title={t("yourId")} value={overview.id} />
+      <button type="button" className="button" onClick={() => publicIdentityCopy.copy(overview.publicIdentity)}>
+        {t(publicIdentityCopy.copied ? "fullIdentityCopied" : "copyFullIdentity")}
+      </button>
       {methods.oneTimePassword && (
         <CopyCard
           icon="key"
@@ -167,19 +171,21 @@ function ConnectPanel() {
   const errorText = useErrorText();
   const [target, setTarget] = useState("");
   const [password, setPassword] = useState("");
+  const [peerIdentity, setPeerIdentity] = useState("");
   const [phase, setPhase] = useState<"idle" | "connecting" | "pending">("idle");
   const [message, setMessage] = useState<string | null>(null);
   const [error, setError] = useState<UiError | null>(null);
 
-  const start = (id: string, secret: string) => {
+  const start = (id: string, secret: string, identity?: string) => {
     setPhase("connecting");
     setError(null);
     setMessage(null);
     api
-      .connect(id.trim(), secret)
+      .connect(id.trim(), secret, identity)
       .then((connected) => {
         setMessage(connected.path === "direct" ? t("connectedDirect") : t("connectedRelay"));
         setPassword("");
+        setPeerIdentity("");
       })
       .catch((reason) => setError(asUiError(reason)))
       .finally(() => setPhase("idle"));
@@ -203,7 +209,7 @@ function ConnectPanel() {
 
   const submit = (event: FormEvent) => {
     event.preventDefault();
-    start(target, password);
+    start(target, password, peerIdentity.trim());
   };
 
   return (
@@ -226,6 +232,16 @@ function ConnectPanel() {
             autoComplete="off"
             spellCheck={false}
             autoFocus
+            disabled={phase !== "idle"}
+          />
+          <input
+            className="field mono"
+            value={peerIdentity}
+            onChange={(event) => setPeerIdentity(event.target.value)}
+            placeholder={t("peerIdentityPlaceholder")}
+            aria-label={t("peerIdentityPlaceholder")}
+            autoComplete="off"
+            spellCheck={false}
             disabled={phase !== "idle"}
           />
           <input

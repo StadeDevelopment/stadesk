@@ -108,6 +108,7 @@ struct Harness {
     server_address: ServerAddress,
     _host: HostService,
     host_id: StaDeskId,
+    host_public: stadesk_core::PublicIdentity,
     recorded: Arc<Mutex<Vec<Recorded>>>,
     asked: Arc<AtomicBool>,
     controller: Identity,
@@ -141,6 +142,7 @@ async fn harness(methods: AccessMethods, approve: bool, fail_capture: bool) -> T
     };
     let host_identity = Arc::new(Identity::generate()?);
     let host_id = host_identity.id();
+    let host_public = host_identity.public().clone();
     let host = HostService::start(
         bind_host_endpoint(localhost())?,
         server_address,
@@ -162,6 +164,7 @@ async fn harness(methods: AccessMethods, approve: bool, fail_capture: bool) -> T
         server_address,
         _host: host,
         host_id,
+        host_public,
         recorded,
         asked,
         controller: Identity::generate()?,
@@ -192,11 +195,11 @@ async fn open_viewer(
     password: Option<&str>,
 ) -> TestResult<(Result<ViewerSession, SessionError>, Path)> {
     let endpoint = bind_controller_endpoint(localhost())?;
-    let (channel, path) = connect(
+    let (channel, path) = stadesk_session::connect_pinned(
         &endpoint,
         &harness.server_address,
         &harness.controller,
-        harness.host_id,
+        &harness.host_public,
         route,
     )
     .await?;

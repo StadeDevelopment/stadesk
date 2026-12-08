@@ -32,6 +32,7 @@ pub struct SettingsView {
 #[serde(rename_all = "camelCase")]
 pub struct Overview {
     id: String,
+    public_identity: String,
     one_time_password: String,
     host_status: HostStatusView,
     settings: SettingsView,
@@ -64,6 +65,7 @@ fn overview(state: &AppState) -> Overview {
         .collect();
     Overview {
         id: state.identity.id().to_string(),
+        public_identity: encode_hex(state.identity.public().encode()),
         one_time_password: lock(&state.gate).one_time_password().to_string(),
         host_status: lock(&state.host_status).clone(),
         settings: SettingsView {

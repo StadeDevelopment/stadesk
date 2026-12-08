@@ -6,7 +6,7 @@ use serde::{Deserialize, Serialize};
 use stadesk_core::StaDeskId;
 use stadesk_desktop::{InputEvent, PointerButton, usage_from_code};
 use stadesk_net::bind_controller_endpoint;
-use stadesk_session::{Delivery, Path, Route, StreamEvent, ViewerSession, connect, connect_pinned};
+use stadesk_session::{Delivery, Path, Route, StreamEvent, ViewerSession, connect_pinned};
 use tauri::ipc::{Channel, InvokeResponseBody};
 use tauri::{AppHandle, Emitter, Manager, State, WebviewUrl, WebviewWindowBuilder};
 use tokio::sync::mpsc::{UnboundedReceiver, unbounded_channel};
@@ -118,39 +118,47 @@ pub async fn connect_to(
     state: State<'_, AppState>,
     target: String,
     password: Option<String>,
+    peer_identity: Option<String>,
 ) -> Result<Connected, UiError> {
     let target = StaDeskId::parse(&target).map_err(|_| UiError::new("invalidId"))?;
     if target == state.identity.id() {
         return Err(UiError::new("selfConnection"));
     }
     let config = state.config();
-    let mut pins = config
-        .trusted_identities()
-        .into_iter()
-        .filter(|peer| peer.id() == target);
-    let pin = pins.next();
-    if pins.any(|candidate| Some(&candidate) != pin.as_ref()) {
+    let saved = lock(&state.viewer_pins)
+        .iter()
+        .find(|pin| pin.id() == target)
+        .cloned();
+    let provided = peer_identity
+        .as_deref()
+        .filter(|text| !text.trim().is_empty())
+        .map(|text| {
+            let text = text.trim();
+            if text.len() != state.identity.public().encode().len() * 2 {
+                return Err(UiError::new("invalidPeerIdentity"));
+            }
+            let bytes = crate::config::decode_hex(text)
+                .ok_or_else(|| UiError::new("invalidPeerIdentity"))?;
+            stadesk_core::PublicIdentity::decode(&bytes)
+                .map_err(|_| UiError::new("invalidPeerIdentity"))
+        })
+        .transpose()?;
+    if provided.as_ref().is_some_and(|pin| {
+        pin.id() != target || saved.as_ref().is_some_and(|existing| existing != pin)
+    }) {
         return Err(UiError::new("identityMismatch"));
     }
+    let pin = saved
+        .or(provided)
+        .ok_or_else(|| UiError::new("peerIdentityRequired"))?;
     let server = resolve_server(&config).await.map_err(UiError::from)?;
     let endpoint =
         bind_controller_endpoint(unspecified_for(&server.address)).map_err(UiError::from)?;
-    let (channel, path) = match pin.as_ref() {
-        Some(peer) => {
-            connect_pinned(&endpoint, &server, &state.identity, peer, Route::Automatic).await
-        }
-        None => {
-            connect(
-                &endpoint,
-                &server,
-                &state.identity,
-                target,
-                Route::Automatic,
-            )
+    let (channel, path) =
+        connect_pinned(&endpoint, &server, &state.identity, &pin, Route::Automatic)
             .await
-        }
-    }
-    .map_err(UiError::from)?;
+            .map_err(UiError::from)?;
+    state.save_viewer_pin(&pin)?;
     let (packets, stream) = unbounded_channel();
     let pending_app = app.clone();
     let password = password.filter(|password| !password.is_empty());

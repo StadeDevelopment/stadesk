@@ -169,21 +169,145 @@ impl Store {
         write_atomically(&self.directory.join(CONFIG_FILE), &json, true)
     }
 
-    pub fn load_or_create_identity(&self) -> std::io::Result<stadesk_core::Identity> {
-        let path = self.directory.join(IDENTITY_FILE);
-        match fs::read(&path) {
-            Ok(bytes) => {
-                let seeds: [u8; IDENTITY_SEED_LEN] = bytes
-                    .as_slice()
-                    .try_into()
-                    .map_err(|_| std::io::Error::other("the identity file is damaged"))?;
-                return Ok(stadesk_core::Identity::from_secret_seeds(&seeds));
-            }
-            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+    pub fn load_viewer_pins(
+        &self,
+        identity: &stadesk_core::Identity,
+    ) -> std::io::Result<Vec<PublicIdentity>> {
+        use subtle::ConstantTimeEq;
+        let mut file = match fs::File::open(self.directory.join("viewer-pins.v1")) {
+            Ok(file) => file,
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(Vec::new()),
             Err(error) => return Err(error),
+        };
+        let mut bytes = Vec::new();
+        std::io::Read::read_to_end(&mut std::io::Read::take(&mut file, 4_000_001), &mut bytes)?;
+        let invalid = || {
+            std::io::Error::new(
+                std::io::ErrorKind::InvalidData,
+                "StaDesk viewer pins are damaged",
+            )
+        };
+        if !(32..=4_000_000).contains(&bytes.len()) {
+            return Err(invalid());
+        }
+        let (tag, body) = bytes.split_at(32);
+        if !bool::from(identity.viewer_pin_store_tag(body).ct_eq(tag)) {
+            return Err(invalid());
+        }
+        let pins: Vec<String> = serde_json::from_slice(body).map_err(|_| invalid())?;
+        let mut result = Vec::new();
+        for pin in pins {
+            let key = decode_hex(&pin).ok_or_else(invalid)?;
+            let public = PublicIdentity::decode(&key).map_err(|_| invalid())?;
+            if result
+                .iter()
+                .any(|existing: &PublicIdentity| existing.id() == public.id())
+            {
+                return Err(invalid());
+            }
+            result.push(public);
+        }
+        Ok(result)
+    }
+
+    pub fn save_viewer_pins(
+        &self,
+        identity: &stadesk_core::Identity,
+        pins: &[PublicIdentity],
+    ) -> std::io::Result<()> {
+        let keys: Vec<_> = pins.iter().map(|pin| encode_hex(pin.encode())).collect();
+        let body = serde_json::to_vec(&keys).map_err(std::io::Error::other)?;
+        if body.len() > 4_000_000 - 32 {
+            return Err(std::io::Error::other("StaDesk viewer pin limit exceeded"));
+        }
+        let mut record = identity.viewer_pin_store_tag(&body).to_vec();
+        record.extend_from_slice(&body);
+        write_atomically(&self.directory.join("viewer-pins.v1"), &record, true)
+    }
+
+    fn read_legacy_identity(&self) -> std::io::Result<Option<stadesk_core::Identity>> {
+        let bytes = match fs::read(self.directory.join(IDENTITY_FILE)) {
+            Ok(bytes) => zeroize::Zeroizing::new(bytes),
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+            Err(error) => return Err(error),
+        };
+        let seeds: &[u8; IDENTITY_SEED_LEN] = bytes
+            .as_slice()
+            .try_into()
+            .map_err(|_| std::io::Error::other("the identity file is damaged"))?;
+        Ok(Some(stadesk_core::Identity::from_secret_seeds(seeds)))
+    }
+
+    #[cfg(target_os = "macos")]
+    pub fn load_or_create_identity(&self) -> std::io::Result<stadesk_core::Identity> {
+        use stade_core::identity_store::{
+            IdentityStorageError, open_stadesk_slot, save_stadesk_slot,
+        };
+        let lock = fs::OpenOptions::new()
+            .write(true)
+            .create(true)
+            .truncate(false)
+            .open(self.directory.join("identity-migration.lock"))?;
+        lock.lock()?;
+        let directory = fs::canonicalize(&self.directory)?;
+        let slot = encode_hex(&stade_core::blake2b_256(
+            directory.as_os_str().as_encoded_bytes(),
+        ));
+        let marker = self.directory.join("identity.keychain.v1");
+        let previous = self.read_legacy_identity()?;
+        let expected = match fs::read(&marker) {
+            Ok(marker) => Some(marker),
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => None,
+            Err(error) => return Err(error),
+        };
+        let identity = match open_stadesk_slot(&slot) {
+            Ok(identity) => identity,
+            Err(IdentityStorageError::StoredIdentityNotFound) if expected.is_none() => {
+                let generated;
+                let source = if let Some(previous) = previous.as_ref() {
+                    previous
+                } else {
+                    generated =
+                        stadesk_core::Identity::generate().map_err(std::io::Error::other)?;
+                    &generated
+                };
+                save_stadesk_slot(&slot, source).map_err(std::io::Error::other)?;
+                let saved = open_stadesk_slot(&slot).map_err(std::io::Error::other)?;
+                if saved.public() != source.public() {
+                    return Err(std::io::Error::other("StaDesk Keychain identity mismatch"));
+                }
+                saved
+            }
+            Err(error) => return Err(std::io::Error::other(error)),
+        };
+        let fingerprint = stade_core::blake2b_256(identity.public().encode());
+        if expected
+            .as_deref()
+            .is_some_and(|value| value != fingerprint)
+            || previous
+                .as_ref()
+                .is_some_and(|legacy| legacy.public() != identity.public())
+        {
+            return Err(std::io::Error::other("StaDesk Keychain identity mismatch"));
+        }
+        if expected.is_none() {
+            write_atomically(&marker, &fingerprint, true)?;
+        }
+        if previous.is_some() {
+            fs::remove_file(self.directory.join(IDENTITY_FILE))?;
+        }
+        Ok(identity)
+    }
+
+    #[cfg(not(target_os = "macos"))]
+    pub fn load_or_create_identity(&self) -> std::io::Result<stadesk_core::Identity> {
+        if let Some(identity) = self.read_legacy_identity()? {
+            return Ok(identity);
         }
         let identity = stadesk_core::Identity::generate().map_err(std::io::Error::other)?;
-        write_atomically(&path, identity.secret_seeds().as_slice(), true)?;
+        let mut record = zeroize::Zeroizing::new(Vec::with_capacity(IDENTITY_SEED_LEN));
+        identity.write_unprotected_legacy_record(&mut *record)?;
+        write_atomically(&self.directory.join(IDENTITY_FILE), record.as_slice(), true)?;
         Ok(identity)
     }
 }
@@ -224,7 +348,9 @@ mod tests {
         let directory = temporary_directory();
         let store = Store::new(directory.clone()).unwrap();
         assert_eq!(store.load_config().unwrap(), Config::default());
-        let identity = store.load_or_create_identity().unwrap();
+        let synthetic = [11; IDENTITY_SEED_LEN];
+        write_atomically(&directory.join(IDENTITY_FILE), &synthetic, true).unwrap();
+        let identity = store.read_legacy_identity().unwrap().unwrap();
         let config = Config {
             server_address: "relay.example:21300".to_owned(),
             trusted_devices: vec![encode_hex(identity.public().encode())],
@@ -240,7 +366,7 @@ mod tests {
         let reopened = Store::new(directory.clone()).unwrap();
         assert_eq!(reopened.load_config().unwrap(), config);
         assert_eq!(
-            reopened.load_or_create_identity().unwrap().id(),
+            reopened.read_legacy_identity().unwrap().unwrap().id(),
             identity.id()
         );
         assert_eq!(config.trusted_identities(), vec![identity.public().clone()]);
@@ -254,6 +380,29 @@ mod tests {
                 .mode();
             assert_eq!(mode & 0o777, 0o600);
         }
+        fs::remove_dir_all(directory).unwrap();
+    }
+
+    #[test]
+    fn viewer_pins_are_separate_and_reject_tampering() {
+        let directory = temporary_directory();
+        let store = Store::new(directory.clone()).unwrap();
+        let local = stadesk_core::Identity::from_secret_seeds(&[19; 64]);
+        let peer = stadesk_core::Identity::from_secret_seeds(&[29; 64]);
+        store
+            .save_viewer_pins(&local, std::slice::from_ref(peer.public()))
+            .unwrap();
+        assert!(store.load_config().unwrap().trusted_devices.is_empty());
+        assert_eq!(
+            store.load_viewer_pins(&local).unwrap(),
+            vec![peer.public().clone()]
+        );
+        assert!(store.load_viewer_pins(&peer).is_err());
+        let path = directory.join("viewer-pins.v1");
+        let mut record = fs::read(&path).unwrap();
+        record[35] ^= 1;
+        fs::write(path, record).unwrap();
+        assert!(store.load_viewer_pins(&local).is_err());
         fs::remove_dir_all(directory).unwrap();
     }
 
@@ -276,7 +425,7 @@ mod tests {
             std::io::ErrorKind::InvalidData
         );
         fs::write(directory.join(IDENTITY_FILE), b"short").unwrap();
-        assert!(store.load_or_create_identity().is_err());
+        assert!(store.read_legacy_identity().is_err());
         fs::remove_dir_all(directory).unwrap();
     }
 }

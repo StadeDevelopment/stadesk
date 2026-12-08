@@ -124,11 +124,43 @@ fn write_atomically(path: &Path, contents: &[u8], private: bool) -> std::io::Res
     let mut file = options.open(&temporary)?;
     let result = file.write_all(contents).and_then(|()| file.sync_all());
     drop(file);
-    let result = result.and_then(|()| fs::rename(&temporary, path));
+    let result = result.and_then(|()| replace_file(&temporary, path));
     if result.is_err() {
         let _ = fs::remove_file(&temporary);
     }
     result
+}
+
+#[cfg(not(windows))]
+fn replace_file(source: &Path, target: &Path) -> std::io::Result<()> {
+    fs::rename(source, target)
+}
+
+#[cfg(windows)]
+fn replace_file(source: &Path, target: &Path) -> std::io::Result<()> {
+    use std::os::windows::ffi::OsStrExt;
+    use windows_sys::Win32::Storage::FileSystem::{
+        MOVEFILE_REPLACE_EXISTING, MOVEFILE_WRITE_THROUGH, MoveFileExW,
+    };
+    let as_wide = |path: &Path| {
+        path.as_os_str()
+            .encode_wide()
+            .chain(std::iter::once(0))
+            .collect::<Vec<_>>()
+    };
+    let source = as_wide(source);
+    let target = as_wide(target);
+    let result = unsafe {
+        MoveFileExW(
+            source.as_ptr(),
+            target.as_ptr(),
+            MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH,
+        )
+    };
+    if result == 0 {
+        return Err(std::io::Error::last_os_error());
+    }
+    Ok(())
 }
 
 pub struct Store {
@@ -294,21 +326,85 @@ impl Store {
             write_atomically(&marker, &fingerprint, true)?;
         }
         if previous.is_some() {
+            fs::File::open(&self.directory)?.sync_all()?;
             fs::remove_file(self.directory.join(IDENTITY_FILE))?;
         }
         Ok(identity)
     }
 
-    #[cfg(not(target_os = "macos"))]
+    #[cfg(any(windows, target_os = "linux"))]
     pub fn load_or_create_identity(&self) -> std::io::Result<stadesk_core::Identity> {
-        if let Some(identity) = self.read_legacy_identity()? {
-            return Ok(identity);
+        use crate::identity_protection::{
+            KEY_UNAVAILABLE, PlatformStore, open_record, seal_record,
+        };
+
+        let lock = fs::OpenOptions::new()
+            .write(true)
+            .create(true)
+            .truncate(false)
+            .open(self.directory.join("identity-migration.lock"))?;
+        lock.lock()?;
+        let marker = self.directory.join("identity.protected.v2");
+        let record = self.directory.join("identity.envelope.v2");
+        let previous = self.read_legacy_identity()?;
+        let fingerprint = match fs::read(&marker) {
+            Ok(value) if value.len() == 32 => Some(value),
+            Ok(_) => return Err(std::io::Error::other("invalid StaDesk identity marker")),
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => None,
+            Err(error) => return Err(error),
+        };
+        let open = || {
+            use std::io::Read;
+            let mut contents = Vec::new();
+            fs::File::open(&record)?
+                .take(8193)
+                .read_to_end(&mut contents)?;
+            open_record(&PlatformStore, &contents)
+        };
+        let identity = match open() {
+            Ok(identity) => identity,
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound && fingerprint.is_none() => {
+                let generated;
+                let source = if let Some(previous) = previous.as_ref() {
+                    previous
+                } else {
+                    generated =
+                        stadesk_core::Identity::generate().map_err(std::io::Error::other)?;
+                    &generated
+                };
+                let contents = seal_record(&PlatformStore, source)?;
+                write_atomically(&record, &contents, true)?;
+                open()?
+            }
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+                return Err(std::io::Error::other(KEY_UNAVAILABLE));
+            }
+            Err(error) => return Err(error),
+        };
+        let digest = stade_core::blake2b_256(identity.public().encode());
+        if fingerprint.as_deref().is_some_and(|value| value != digest)
+            || previous
+                .as_ref()
+                .is_some_and(|legacy| legacy.public() != identity.public())
+        {
+            return Err(std::io::Error::other("StaDesk protected identity mismatch"));
         }
-        let identity = stadesk_core::Identity::generate().map_err(std::io::Error::other)?;
-        let mut record = zeroize::Zeroizing::new(Vec::with_capacity(IDENTITY_SEED_LEN));
-        identity.write_unprotected_legacy_record(&mut *record)?;
-        write_atomically(&self.directory.join(IDENTITY_FILE), record.as_slice(), true)?;
+        if fingerprint.is_none() {
+            write_atomically(&marker, &digest, true)?;
+        }
+        #[cfg(unix)]
+        fs::File::open(&self.directory)?.sync_all()?;
+        if previous.is_some() {
+            fs::remove_file(self.directory.join(IDENTITY_FILE))?;
+        }
         Ok(identity)
+    }
+
+    #[cfg(not(any(windows, target_os = "linux", target_os = "macos")))]
+    pub fn load_or_create_identity(&self) -> std::io::Result<stadesk_core::Identity> {
+        Err(std::io::Error::other(
+            "StaDesk platform identity storage is unavailable",
+        ))
     }
 }
 

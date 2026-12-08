@@ -4,6 +4,8 @@ mod commands;
 mod config;
 mod error;
 mod host;
+#[cfg(any(windows, target_os = "linux", test))]
+mod identity_protection;
 mod state;
 mod update;
 mod viewer;

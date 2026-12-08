@@ -1,7 +1,6 @@
 use std::fmt;
 use std::time::{Duration, Instant};
 
-use argon2::{Algorithm, Argon2, Params, Version};
 use subtle::ConstantTimeEq;
 use zeroize::Zeroizing;
 
@@ -160,18 +159,14 @@ impl fmt::Debug for PermanentPassword {
 }
 
 fn derive_digest(password: &[u8], salt: &[u8; SALT_LEN]) -> Zeroizing<[u8; DIGEST_LEN]> {
-    let params = Params::new(
+    stade_core::derive_argon2id_v19(
+        password,
+        salt,
         ARGON2_MEMORY_KIB,
         ARGON2_TIME_COST,
         ARGON2_PARALLELISM,
-        Some(DIGEST_LEN),
     )
-    .expect("StaDesk Argon2id parameters are within the algorithm's limits");
-    let mut out = Zeroizing::new([0u8; DIGEST_LEN]);
-    Argon2::new(Algorithm::Argon2id, Version::V0x13, params)
-        .hash_password_into(password, salt, out.as_mut_slice())
-        .expect("Argon2id with fixed valid parameters and a 16-byte salt cannot fail");
-    out
+    .expect("Argon2id with fixed valid parameters and a 16-byte salt cannot fail")
 }
 
 #[derive(Clone, PartialEq, Eq)]

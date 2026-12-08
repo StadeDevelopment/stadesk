@@ -114,7 +114,7 @@ mod tests {
 
     fn temporary(name: &str) -> PathBuf {
         let mut random = [0u8; 8];
-        getrandom::fill(&mut random).unwrap();
+        stadesk_core::fill_random(&mut random).unwrap();
         let suffix: String = random.iter().map(|byte| format!("{byte:02x}")).collect();
         std::env::temp_dir().join(format!("stadesk-pins-{name}-{suffix}"))
     }

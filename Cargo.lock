@@ -4399,9 +4399,11 @@ dependencies = [
  "ed25519-dalek",
  "getrandom 0.4.3",
  "hkdf",
+ "hmac",
  "ml-dsa",
  "ml-kem",
  "security-framework",
+ "sha2 0.11.1",
  "shake",
  "subtle",
  "thiserror 2.0.21",
@@ -4413,7 +4415,6 @@ dependencies = [
 name = "stadesk-app"
 version = "0.1.0"
 dependencies = [
- "getrandom 0.4.3",
  "quinn",
  "serde",
  "serde_json",
@@ -4443,7 +4444,6 @@ dependencies = [
 name = "stadesk-core"
 version = "0.1.0"
 dependencies = [
- "getrandom 0.4.3",
  "stade-core",
  "subtle",
  "zeroize",
@@ -4477,7 +4477,6 @@ name = "stadesk-net"
 version = "0.1.0"
 dependencies = [
  "blake2",
- "getrandom 0.4.3",
  "quinn",
  "rcgen",
  "stadesk-core",
@@ -4491,7 +4490,6 @@ name = "stadesk-server"
 version = "0.1.0"
 dependencies = [
  "blake2",
- "getrandom 0.4.3",
  "quinn",
  "stadesk-core",
  "stadesk-net",

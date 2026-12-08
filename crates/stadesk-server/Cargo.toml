@@ -7,7 +7,6 @@ publish.workspace = true
 
 [dependencies]
 blake2 = "0.11.0"
-getrandom = "0.4.3"
 quinn = { version = "0.11.12", default-features = false, features = ["runtime-tokio", "rustls-ring", "log"] }
 stadesk-core = { version = "0.1.0", path = "../stadesk-core" }
 stadesk-net = { version = "0.1.0", path = "../stadesk-net" }

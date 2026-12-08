@@ -111,7 +111,7 @@ impl Config {
 
 fn write_atomically(path: &Path, contents: &[u8], private: bool) -> std::io::Result<()> {
     let mut suffix = [0u8; 16];
-    getrandom::fill(&mut suffix).map_err(std::io::Error::other)?;
+    stadesk_core::fill_random(&mut suffix).map_err(std::io::Error::other)?;
     let temporary = path.with_extension(format!("{}.tmp", encode_hex(&suffix)));
     let mut options = fs::OpenOptions::new();
     options.write(true).create_new(true);
@@ -414,7 +414,7 @@ mod tests {
 
     fn temporary_directory() -> PathBuf {
         let mut name = [0u8; 8];
-        getrandom::fill(&mut name).unwrap();
+        stadesk_core::fill_random(&mut name).unwrap();
         std::env::temp_dir().join(format!("stadesk-test-{}", encode_hex(&name)))
     }
 

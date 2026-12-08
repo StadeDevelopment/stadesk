@@ -159,7 +159,7 @@ impl State {
 
 fn random_bytes<const N: usize>() -> Result<[u8; N], NetError> {
     let mut out = [0u8; N];
-    getrandom::fill(&mut out).map_err(|_| NetError::Randomness)?;
+    stadesk_core::fill_random(&mut out).map_err(|_| NetError::Randomness)?;
     Ok(out)
 }
 

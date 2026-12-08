@@ -7,11 +7,7 @@ use zeroize::Zeroizing;
 use crate::wire::{Reader, Writer};
 use crate::{CoreError, PublicIdentity};
 
-fn random_array<const N: usize>() -> Result<Zeroizing<[u8; N]>, CoreError> {
-    let mut out = Zeroizing::new([0u8; N]);
-    getrandom::fill(out.as_mut_slice()).map_err(|_| CoreError::Randomness)?;
-    Ok(out)
-}
+use stade_core::random_array;
 
 const ONE_TIME_ALPHABET: &[u8; 32] = b"0123456789ABCDEFGHJKMNPQRSTVWXYZ";
 const ONE_TIME_PASSWORD_LEN: usize = 8;

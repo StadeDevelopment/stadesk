@@ -11,3 +11,5 @@ pub use stade_core::{
     InitiatorAwaitingReply, PROTOCOL_VERSION, PUBLIC_IDENTITY_LEN, PublicIdentity, Responder,
     ResponderAwaitingFinish, SessionCipher, SessionOpener, SessionSealer, StaDeskId, wire,
 };
+
+pub use stade_core::fill_random;

@@ -15,7 +15,7 @@ pub fn seal_record(
     identity: &stade_core::Identity,
 ) -> io::Result<Vec<u8>> {
     let mut key = Zeroizing::new([0u8; 32]);
-    getrandom::fill(key.as_mut_slice()).map_err(io::Error::other)?;
+    stadesk_core::fill_random(key.as_mut_slice()).map_err(io::Error::other)?;
     let reference = protector.protect(&key)?;
     let length = u16::try_from(reference.len()).map_err(io::Error::other)?;
     let digest = stade_core::blake2b_256(identity.public().encode());
@@ -138,7 +138,7 @@ impl KeyProtector for PlatformStore {
         use std::process::Stdio;
 
         let mut slot = [0u8; 16];
-        getrandom::fill(&mut slot).map_err(io::Error::other)?;
+        stadesk_core::fill_random(&mut slot).map_err(io::Error::other)?;
         let slot = crate::config::encode_hex(&slot);
         let mut process = secret_tool()
             .args([

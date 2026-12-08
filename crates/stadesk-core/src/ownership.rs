@@ -1,29 +1,18 @@
-use crate::wire::Writer;
 use crate::{CoreError, Identity, PublicIdentity};
+use stade_core::SigningPayload;
 
 pub const CHALLENGE_LEN: usize = 32;
 pub const SERVER_FINGERPRINT_LEN: usize = 32;
-const OWNERSHIP_DOMAIN: &[u8] = b"stadesk-register-v1\0";
-
-fn ownership_message(
-    server_fingerprint: &[u8; SERVER_FINGERPRINT_LEN],
-    challenge: &[u8; CHALLENGE_LEN],
-) -> Vec<u8> {
-    let mut writer =
-        Writer::with_capacity(OWNERSHIP_DOMAIN.len() + SERVER_FINGERPRINT_LEN + CHALLENGE_LEN);
-    writer
-        .bytes(OWNERSHIP_DOMAIN)
-        .bytes(server_fingerprint)
-        .bytes(challenge);
-    writer.finish()
-}
 
 pub fn prove_ownership(
     identity: &Identity,
     server_fingerprint: &[u8; SERVER_FINGERPRINT_LEN],
     challenge: &[u8; CHALLENGE_LEN],
 ) -> Result<Vec<u8>, CoreError> {
-    identity.sign(&ownership_message(server_fingerprint, challenge))
+    identity.sign_for(SigningPayload::StaDeskServerOwnership {
+        server_fingerprint,
+        challenge,
+    })
 }
 
 pub fn verify_ownership(
@@ -32,7 +21,13 @@ pub fn verify_ownership(
     challenge: &[u8; CHALLENGE_LEN],
     proof: &[u8],
 ) -> Result<(), CoreError> {
-    public.verify(&ownership_message(server_fingerprint, challenge), proof)
+    public.verify_for(
+        SigningPayload::StaDeskServerOwnership {
+            server_fingerprint,
+            challenge,
+        },
+        proof,
+    )
 }
 
 #[cfg(test)]

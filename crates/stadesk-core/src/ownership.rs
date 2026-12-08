@@ -1,6 +1,5 @@
-use crate::error::CoreError;
-use crate::identity::{Identity, PublicIdentity};
 use crate::wire::Writer;
+use crate::{CoreError, Identity, PublicIdentity};
 
 pub const CHALLENGE_LEN: usize = 32;
 pub const SERVER_FINGERPRINT_LEN: usize = 32;

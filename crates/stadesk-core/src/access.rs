@@ -5,10 +5,14 @@ use argon2::{Algorithm, Argon2, Params, Version};
 use subtle::ConstantTimeEq;
 use zeroize::Zeroizing;
 
-use crate::error::CoreError;
-use crate::identity::PublicIdentity;
-use crate::primitives::random_array;
 use crate::wire::{Reader, Writer};
+use crate::{CoreError, PublicIdentity};
+
+fn random_array<const N: usize>() -> Result<Zeroizing<[u8; N]>, CoreError> {
+    let mut out = Zeroizing::new([0u8; N]);
+    getrandom::fill(out.as_mut_slice()).map_err(|_| CoreError::Randomness)?;
+    Ok(out)
+}
 
 const ONE_TIME_ALPHABET: &[u8; 32] = b"0123456789ABCDEFGHJKMNPQRSTVWXYZ";
 const ONE_TIME_PASSWORD_LEN: usize = 8;
@@ -456,7 +460,7 @@ fn lockout_delay(failed_attempts: u32) -> Duration {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::identity::Identity;
+    use crate::Identity;
 
     fn gate(methods: AccessMethods) -> AccessGate {
         AccessGate::new(methods).unwrap()

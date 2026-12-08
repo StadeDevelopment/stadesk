@@ -4392,6 +4392,23 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "6ce2be8dc25455e1f91df71bfa12ad37d7af1092ae736f3a6cd0e37bc7810596"
 
 [[package]]
+name = "stade-core"
+version = "0.1.0"
+dependencies = [
+ "blake2",
+ "chacha20poly1305",
+ "ed25519-dalek",
+ "getrandom 0.4.3",
+ "hkdf",
+ "ml-dsa",
+ "ml-kem",
+ "subtle",
+ "thiserror 2.0.21",
+ "x25519-dalek",
+ "zeroize",
+]
+
+[[package]]
 name = "stadesk-app"
 version = "0.1.0"
 dependencies = [
@@ -4422,16 +4439,9 @@ name = "stadesk-core"
 version = "0.1.0"
 dependencies = [
  "argon2",
- "blake2",
- "chacha20poly1305",
- "ed25519-dalek",
  "getrandom 0.4.3",
- "hkdf",
- "ml-dsa",
- "ml-kem",
+ "stade-core",
  "subtle",
- "thiserror 2.0.21",
- "x25519-dalek",
  "zeroize",
 ]
 

@@ -247,6 +247,26 @@ mod tests {
         }
     }
 
+    #[cfg(target_os = "linux")]
+    #[test]
+    #[ignore = "requires an unlocked test Secret Service collection"]
+    fn secret_service_opens_and_removes_a_synthetic_record() {
+        let identity = stade_core::Identity::from_secret_seeds(&[21; 64]);
+        let record = seal_record(&PlatformStore, &identity).unwrap();
+        let length = u16::from_be_bytes([record[36], record[37]]) as usize;
+        let slot = std::str::from_utf8(&record[38..38 + length]).unwrap();
+        let restored = open_record(&PlatformStore, &record);
+        let cleared = secret_tool()
+            .args(["clear", "application", "dev.stadesk", "slot", slot])
+            .stdin(std::process::Stdio::null())
+            .stdout(std::process::Stdio::null())
+            .status()
+            .unwrap();
+        assert!(cleared.success());
+        assert_eq!(restored.unwrap().public(), identity.public());
+        assert!(open_record(&PlatformStore, &record).is_err());
+    }
+
     #[cfg(windows)]
     #[test]
     fn dpapi_scope_opens_synthetic_record() {

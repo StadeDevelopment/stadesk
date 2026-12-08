@@ -3,7 +3,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use quinn::Endpoint;
-use stadesk_core::{Identity, StaDeskId};
+use stadesk_core::{Identity, PublicIdentity, StaDeskId};
 use stadesk_net::{
     DirectAcceptor, HostRegistration, IncomingRequest, RelayRole, SecureChannel, ServerAddress,
     connect_direct, join_relay, punch, request_connection,
@@ -39,15 +39,42 @@ pub async fn connect(
     target: StaDeskId,
     route: Route,
 ) -> Result<(SecureChannel, Path), SessionError> {
+    connect_with_pin(endpoint, server, identity, target, route, None).await
+}
+
+pub async fn connect_pinned(
+    endpoint: &Endpoint,
+    server: &ServerAddress,
+    identity: &Identity,
+    pin: &PublicIdentity,
+    route: Route,
+) -> Result<(SecureChannel, Path), SessionError> {
+    connect_with_pin(endpoint, server, identity, pin.id(), route, Some(pin)).await
+}
+
+async fn connect_with_pin(
+    endpoint: &Endpoint,
+    server: &ServerAddress,
+    identity: &Identity,
+    target: StaDeskId,
+    route: Route,
+    pin: Option<&PublicIdentity>,
+) -> Result<(SecureChannel, Path), SessionError> {
+    let secure = |send, recv| async move {
+        match pin {
+            Some(public) => SecureChannel::initiate_pinned(send, recv, identity, public).await,
+            None => SecureChannel::initiate(send, recv, identity, target).await,
+        }
+    };
     let (server_connection, offer) = request_connection(endpoint, server, target).await?;
     if route == Route::Automatic
         && let Ok(direct) = connect_direct(endpoint, offer.host, offer.token, DIRECT_ATTEMPT).await
     {
-        let channel = SecureChannel::initiate(direct.send, direct.recv, identity, target).await?;
+        let channel = secure(direct.send, direct.recv).await?;
         return Ok((channel, Path::Direct));
     }
     let (send, recv) = join_relay(&server_connection, offer.token, RelayRole::Controller).await?;
-    let channel = SecureChannel::initiate(send, recv, identity, target).await?;
+    let channel = secure(send, recv).await?;
     Ok((channel, Path::Relay))
 }
 

@@ -25,13 +25,42 @@ pub struct SecureChannel {
 
 impl SecureChannel {
     pub async fn initiate(
+        send: SendStream,
+        recv: RecvStream,
+        identity: &Identity,
+        expected_peer: StaDeskId,
+    ) -> Result<Self, NetError> {
+        Self::initiate_expected(send, recv, identity, expected_peer, None).await
+    }
+
+    pub async fn initiate_pinned(
+        send: SendStream,
+        recv: RecvStream,
+        identity: &Identity,
+        expected_peer: &PublicIdentity,
+    ) -> Result<Self, NetError> {
+        Self::initiate_expected(
+            send,
+            recv,
+            identity,
+            expected_peer.id(),
+            Some(expected_peer),
+        )
+        .await
+    }
+
+    async fn initiate_expected(
         mut send: SendStream,
         mut recv: RecvStream,
         identity: &Identity,
         expected_peer: StaDeskId,
+        pin: Option<&PublicIdentity>,
     ) -> Result<Self, NetError> {
         let outcome = timeout(HANDSHAKE_TIMEOUT, async {
-            let (waiting, hello) = Initiator::start(identity, expected_peer)?;
+            let (waiting, hello) = match pin {
+                Some(public) => Initiator::start_pinned(identity, public),
+                None => Initiator::start(identity, expected_peer),
+            }?;
             write_frame(&mut send, &hello).await?;
             let reply = read_frame(&mut recv, HANDSHAKE_FRAME_LIMIT).await?;
             let (outcome, finish) = waiting.finish(&reply)?;

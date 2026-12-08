@@ -34,8 +34,8 @@ fn main() {
         .manage(update::UpdateState::default())
         .setup(move |app| {
             let store = Store::new(app.path().app_data_dir()?)?;
+            let config = store.load_config()?;
             let identity = store.load_or_create_identity()?;
-            let config = store.load_config();
             let mut gate = AccessGate::new(config.methods.into())?;
             config.apply_to(&mut gate);
             app.manage(AppState::new(store, identity, config, gate, target.clone()));

@@ -110,9 +110,11 @@ impl Config {
 }
 
 fn write_atomically(path: &Path, contents: &[u8], private: bool) -> std::io::Result<()> {
-    let temporary = path.with_extension("tmp");
+    let mut suffix = [0u8; 16];
+    getrandom::fill(&mut suffix).map_err(std::io::Error::other)?;
+    let temporary = path.with_extension(format!("{}.tmp", encode_hex(&suffix)));
     let mut options = fs::OpenOptions::new();
-    options.write(true).create(true).truncate(true);
+    options.write(true).create_new(true);
     #[cfg(unix)]
     if private {
         std::os::unix::fs::OpenOptionsExt::mode(&mut options, 0o600);
@@ -120,10 +122,13 @@ fn write_atomically(path: &Path, contents: &[u8], private: bool) -> std::io::Res
     #[cfg(not(unix))]
     let _ = private;
     let mut file = options.open(&temporary)?;
-    file.write_all(contents)?;
-    file.sync_all()?;
+    let result = file.write_all(contents).and_then(|()| file.sync_all());
     drop(file);
-    fs::rename(&temporary, path)
+    let result = result.and_then(|()| fs::rename(&temporary, path));
+    if result.is_err() {
+        let _ = fs::remove_file(&temporary);
+    }
+    result
 }
 
 pub struct Store {
@@ -136,11 +141,27 @@ impl Store {
         Ok(Self { directory })
     }
 
-    pub fn load_config(&self) -> Config {
-        fs::read(self.directory.join(CONFIG_FILE))
-            .ok()
-            .and_then(|bytes| serde_json::from_slice(&bytes).ok())
-            .unwrap_or_default()
+    pub fn load_config(&self) -> std::io::Result<Config> {
+        let bytes = match fs::read(self.directory.join(CONFIG_FILE)) {
+            Ok(bytes) => bytes,
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+                return Ok(Config::default());
+            }
+            Err(error) => return Err(error),
+        };
+        let config: Config = serde_json::from_slice(&bytes).map_err(|_| {
+            std::io::Error::new(
+                std::io::ErrorKind::InvalidData,
+                "StaDesk configuration is damaged",
+            )
+        })?;
+        if config.trusted_identities().len() != config.trusted_devices.len() {
+            return Err(std::io::Error::new(
+                std::io::ErrorKind::InvalidData,
+                "StaDesk trusted identity is damaged",
+            ));
+        }
+        Ok(config)
     }
 
     pub fn save_config(&self, config: &Config) -> std::io::Result<()> {
@@ -150,12 +171,16 @@ impl Store {
 
     pub fn load_or_create_identity(&self) -> std::io::Result<stadesk_core::Identity> {
         let path = self.directory.join(IDENTITY_FILE);
-        if let Ok(bytes) = fs::read(&path) {
-            let seeds: [u8; IDENTITY_SEED_LEN] = bytes
-                .as_slice()
-                .try_into()
-                .map_err(|_| std::io::Error::other("the identity file is damaged"))?;
-            return Ok(stadesk_core::Identity::from_secret_seeds(&seeds));
+        match fs::read(&path) {
+            Ok(bytes) => {
+                let seeds: [u8; IDENTITY_SEED_LEN] = bytes
+                    .as_slice()
+                    .try_into()
+                    .map_err(|_| std::io::Error::other("the identity file is damaged"))?;
+                return Ok(stadesk_core::Identity::from_secret_seeds(&seeds));
+            }
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+            Err(error) => return Err(error),
         }
         let identity = stadesk_core::Identity::generate().map_err(std::io::Error::other)?;
         write_atomically(&path, identity.secret_seeds().as_slice(), true)?;
@@ -198,7 +223,7 @@ mod tests {
     fn config_and_identity_survive_a_restart() {
         let directory = temporary_directory();
         let store = Store::new(directory.clone()).unwrap();
-        assert_eq!(store.load_config(), Config::default());
+        assert_eq!(store.load_config().unwrap(), Config::default());
         let identity = store.load_or_create_identity().unwrap();
         let config = Config {
             server_address: "relay.example:21300".to_owned(),
@@ -213,7 +238,7 @@ mod tests {
         store.save_config(&config).unwrap();
 
         let reopened = Store::new(directory.clone()).unwrap();
-        assert_eq!(reopened.load_config(), config);
+        assert_eq!(reopened.load_config().unwrap(), config);
         assert_eq!(
             reopened.load_or_create_identity().unwrap().id(),
             identity.id()
@@ -233,11 +258,23 @@ mod tests {
     }
 
     #[test]
-    fn damaged_files_fall_back_or_fail_loudly() {
+    fn damaged_config_and_identity_fail_closed() {
         let directory = temporary_directory();
         let store = Store::new(directory.clone()).unwrap();
         fs::write(directory.join(CONFIG_FILE), b"{ not json").unwrap();
-        assert_eq!(store.load_config(), Config::default());
+        assert_eq!(
+            store.load_config().unwrap_err().kind(),
+            std::io::ErrorKind::InvalidData
+        );
+        let config = Config {
+            trusted_devices: vec!["invalid pin".to_owned()],
+            ..Config::default()
+        };
+        store.save_config(&config).unwrap();
+        assert_eq!(
+            store.load_config().unwrap_err().kind(),
+            std::io::ErrorKind::InvalidData
+        );
         fs::write(directory.join(IDENTITY_FILE), b"short").unwrap();
         assert!(store.load_or_create_identity().is_err());
         fs::remove_dir_all(directory).unwrap();

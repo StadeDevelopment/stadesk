@@ -4405,10 +4405,20 @@ dependencies = [
  "security-framework",
  "sha2 0.11.1",
  "shake",
+ "stade-keychain-add",
  "subtle",
  "thiserror 2.0.21",
  "x25519-dalek",
  "zeroize",
+]
+
+[[package]]
+name = "stade-keychain-add"
+version = "0.1.0"
+dependencies = [
+ "core-foundation 0.10.1",
+ "security-framework",
+ "security-framework-sys",
 ]
 
 [[package]]

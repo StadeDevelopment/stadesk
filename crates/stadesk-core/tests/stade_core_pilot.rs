@@ -32,3 +32,28 @@ fn product_identity_proof_and_sdk_session_use_the_same_identity() {
         b"session check"
     );
 }
+
+#[test]
+fn identity_and_viewer_pin_vector_matches_previous_core() {
+    use stadesk_core::{Blake2b256Hasher, PROTOCOL_VERSION, PublicIdentity};
+
+    fn hex(bytes: &[u8]) -> String {
+        bytes.iter().map(|value| format!("{value:02x}")).collect()
+    }
+
+    let identity = Identity::from_secret_seeds(&[42; 64]);
+    let public = identity.public();
+    let mut hash = Blake2b256Hasher::new();
+    hash.update(public.encode());
+
+    assert_eq!(PROTOCOL_VERSION, 1);
+    assert_eq!(PublicIdentity::decode(public.encode()).unwrap(), *public);
+    assert_eq!(
+        hex(&hash.finalize()),
+        "04d1771fb3acc8013db3f66dfed5f5001b1df2138a0f5c59abc6a830775f4852"
+    );
+    assert_eq!(
+        hex(&identity.viewer_pin_store_tag(b"stadesk synthetic viewer pin")),
+        "bb6574519febaef4ecc664cf5a341e975a6fda50ab5dcac869f3368a4d6a4bce"
+    );
+}

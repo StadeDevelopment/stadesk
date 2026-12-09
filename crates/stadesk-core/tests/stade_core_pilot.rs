@@ -43,13 +43,13 @@ fn identity_and_viewer_pin_vector_matches_previous_core() {
 
     let identity = Identity::from_secret_seeds(&[42; 64]);
     let public = identity.public();
-    let mut hash = Blake2b256Hasher::new();
+    let mut hash = Blake2b256Hasher::default();
     hash.update(public.encode());
 
     assert_eq!(PROTOCOL_VERSION, 1);
     assert_eq!(PublicIdentity::decode(public.encode()).unwrap(), *public);
     assert_eq!(
-        hex(&hash.finalize()),
+        hex(&hash.digest_and_reset()),
         "04d1771fb3acc8013db3f66dfed5f5001b1df2138a0f5c59abc6a830775f4852"
     );
     assert_eq!(

@@ -4426,6 +4426,7 @@ name = "stadesk-app"
 version = "0.1.0"
 dependencies = [
  "quinn",
+ "security-framework",
  "serde",
  "serde_json",
  "stade-core",

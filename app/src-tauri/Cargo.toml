@@ -25,3 +25,6 @@ windows-sys = { version = "=0.61.2", features = ["Win32_Foundation", "Win32_Secu
 
 [build-dependencies]
 tauri-build = { version = "2", features = [] }
+
+[target.'cfg(target_os = "macos")'.dev-dependencies]
+security-framework = { version = "=3.7.0", features = ["OSX_10_15"] }

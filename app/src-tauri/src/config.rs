@@ -502,6 +502,81 @@ mod tests {
         fs::remove_dir_all(directory).unwrap();
     }
 
+    #[cfg(target_os = "macos")]
+    #[test]
+    #[ignore = "requires a signed StaDesk test harness in an isolated macOS user"]
+    fn macos_stadesk_slot_migrates_synthetic_identity() {
+        use security_framework::passwords::{PasswordOptions, delete_generic_password_options};
+        use stade_core::identity_store::{IdentityStorageError, open_stadesk_slot};
+
+        assert_eq!(
+            std::env::var("STADESK_ISOLATED_STORE_TEST").as_deref(),
+            Ok("1")
+        );
+        let directory = temporary_directory();
+        let store = Store::new(directory.clone()).unwrap();
+        let canonical = fs::canonicalize(&directory).unwrap();
+        let slot = encode_hex(&stade_core::blake2b_256(
+            canonical.as_os_str().as_encoded_bytes(),
+        ));
+        assert!(matches!(
+            open_stadesk_slot(&slot),
+            Err(IdentityStorageError::StoredIdentityNotFound)
+        ));
+
+        struct Fixture {
+            directory: PathBuf,
+            slot: String,
+        }
+
+        impl Drop for Fixture {
+            fn drop(&mut self) {
+                let mut entry =
+                    PasswordOptions::new_generic_password("dev.stadesk.identity.v1", &self.slot);
+                entry.set_access_synchronized(Some(false));
+                entry.use_protected_keychain();
+                let _ = delete_generic_password_options(entry);
+                let _ = fs::remove_dir_all(&self.directory);
+            }
+        }
+
+        let fixture = Fixture {
+            directory: directory.clone(),
+            slot: slot.clone(),
+        };
+        let identity = stadesk_core::Identity::from_secret_seeds(&[11; IDENTITY_SEED_LEN]);
+        let legacy = directory.join(IDENTITY_FILE);
+        write_atomically(&legacy, &[11; IDENTITY_SEED_LEN], true).unwrap();
+        assert_eq!(
+            store.load_or_create_identity().unwrap().public(),
+            identity.public()
+        );
+        assert!(!legacy.exists());
+        assert_eq!(
+            open_stadesk_slot(&slot).unwrap().public(),
+            identity.public()
+        );
+        let reopened = Store::new(directory.clone()).unwrap();
+        assert_eq!(
+            reopened.load_or_create_identity().unwrap().public(),
+            identity.public()
+        );
+        write_atomically(&legacy, &[12; IDENTITY_SEED_LEN], true).unwrap();
+        assert!(reopened.load_or_create_identity().is_err());
+        assert!(legacy.exists());
+        assert_eq!(
+            open_stadesk_slot(&slot).unwrap().public(),
+            identity.public()
+        );
+
+        drop(fixture);
+        assert!(matches!(
+            open_stadesk_slot(&slot),
+            Err(IdentityStorageError::StoredIdentityNotFound)
+        ));
+        assert!(!directory.exists());
+    }
+
     #[test]
     fn damaged_config_and_identity_fail_closed() {
         let directory = temporary_directory();

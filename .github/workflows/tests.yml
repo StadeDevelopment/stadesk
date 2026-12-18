@@ -13,6 +13,8 @@ jobs:
     runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@v4
+      - name: Fetch and verify Stade Core
+        run: .github/scripts/fetch-stade-core.sh
       - uses: actions/setup-node@v4
         with:
           node-version: "22"

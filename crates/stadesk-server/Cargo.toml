@@ -7,6 +7,6 @@ publish.workspace = true
 
 [dependencies]
 quinn = { version = "0.11.12", default-features = false, features = ["runtime-tokio", "rustls-ring", "log"] }
-stadesk-core = { version = "0.1.0", path = "../stadesk-core" }
-stadesk-net = { version = "0.1.0", path = "../stadesk-net" }
+stadesk-core = { version = "27.0.0", path = "../stadesk-core" }
+stadesk-net = { version = "27.0.0", path = "../stadesk-net" }
 tokio = { version = "1.54.1", features = ["rt-multi-thread", "net", "time", "sync", "macros", "io-util", "signal", "fs"] }

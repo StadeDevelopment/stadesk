@@ -1,0 +1,121 @@
+name: macOS Final Release
+
+on:
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: "Release tag (e.g. v27.0.0)"
+        required: true
+        type: string
+      dmg_sha256:
+        description: "SHA-256 of the Developer ID signed, notarized and stapled DMG attached to the draft release"
+        required: true
+        type: string
+      app_archive_sha256:
+        description: "SHA-256 of the updater archive of the same stapled app attached to the draft release"
+        required: true
+        type: string
+      ci_run_id:
+        description: "Run id of the Release workflow of the same tag that built the unsigned macOS app"
+        required: true
+        type: string
+
+permissions:
+  contents: write
+
+concurrency:
+  group: macos-final-release
+  cancel-in-progress: false
+
+jobs:
+  attach-updater-manifest:
+    runs-on: macos-latest
+    env:
+      GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+      TAG: ${{ inputs.tag }}
+      DMG_SHA256: ${{ inputs.dmg_sha256 }}
+      ARCHIVE_SHA256: ${{ inputs.app_archive_sha256 }}
+      CI_RUN_ID: ${{ inputs.ci_run_id }}
+      TEAM_ID: ${{ vars.APPLE_TEAM_ID }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ inputs.tag }}
+
+      - name: Check the tag, the draft release and the build run
+        run: |
+          set -euo pipefail
+          version="$(sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml | head -1)"
+          test "$TAG" = "v$version"
+          test -n "$TEAM_ID"
+          test "$(gh release view "$TAG" --repo "$GITHUB_REPOSITORY" --json isDraft --jq .isDraft)" = "true"
+          test "$(gh run view "$CI_RUN_ID" --repo "$GITHUB_REPOSITORY" --json headSha,conclusion,workflowName --jq '.headSha + " " + .conclusion + " " + .workflowName')" = "$(git rev-parse HEAD) success Release"
+          echo "VERSION=$version" >> "$GITHUB_ENV"
+
+      - name: Fetch the approved macOS assets and the other platform assets
+        run: |
+          set -euo pipefail
+          mkdir -p dist
+          gh release download "$TAG" --repo "$GITHUB_REPOSITORY" --dir dist \
+            --pattern "StaDesk_${VERSION}_aarch64.dmg" --pattern "StaDesk_${VERSION}_aarch64.app.tar.gz" \
+            --pattern "StaDesk_${VERSION}_amd64.AppImage" --pattern "StaDesk_${VERSION}_amd64.AppImage.sig" \
+            --pattern "StaDesk_${VERSION}_x64-setup.exe" --pattern "StaDesk_${VERSION}_x64-setup.exe.sig"
+          test "$(shasum -a 256 "dist/StaDesk_${VERSION}_aarch64.dmg" | cut -d ' ' -f 1)" = "$DMG_SHA256"
+          test "$(shasum -a 256 "dist/StaDesk_${VERSION}_aarch64.app.tar.gz" | cut -d ' ' -f 1)" = "$ARCHIVE_SHA256"
+          test ! -e "dist/StaDesk_${VERSION}_aarch64.app.tar.gz.sig"
+          test -z "$(gh release view "$TAG" --repo "$GITHUB_REPOSITORY" --json assets --jq '.assets[].name' | grep -x -e latest.json -e "StaDesk_${VERSION}_aarch64.app.tar.gz.sig" || true)"
+
+      - name: Verify Developer ID, Hardened Runtime, notarization and identity
+        run: |
+          set -euo pipefail
+          dmg="dist/StaDesk_${VERSION}_aarch64.dmg"
+          codesign -dvv "$dmg" 2>&1 | grep -qx "TeamIdentifier=$TEAM_ID"
+          xcrun stapler validate "$dmg"
+          spctl --assess --type open --context context:primary-signature -vv "$dmg"
+          mkdir -p mounted unpacked
+          hdiutil attach -nobrowse -readonly -mountpoint mounted "$dmg"
+          trap 'hdiutil detach mounted -quiet || true' EXIT
+          tar -xzf "dist/StaDesk_${VERSION}_aarch64.app.tar.gz" -C unpacked
+          difference="$(diff -r mounted/StaDesk.app unpacked/StaDesk.app || true)"
+          test "$difference" = "Only in unpacked/StaDesk.app/Contents: CodeResources"
+          app=unpacked/StaDesk.app
+          codesign --verify --deep --strict --verbose=2 "$app"
+          details="$(codesign -dvv "$app" 2>&1)"
+          printf '%s\n' "$details" | grep -qx "TeamIdentifier=$TEAM_ID"
+          printf '%s\n' "$details" | grep -qx "Identifier=dev.stade.stadesk"
+          printf '%s\n' "$details" | grep -q "flags=0x[0-9a-f]*(.*runtime.*)"
+          printf '%s\n' "$details" | grep -q "^Timestamp="
+          test "$(/usr/libexec/PlistBuddy -c 'Print :CFBundleShortVersionString' "$app/Contents/Info.plist")" = "$VERSION"
+          xcrun stapler validate "$app"
+          spctl --assess --type execute -vv "$app"
+
+      - name: Compare the app with the unsigned build of the same commit
+        run: |
+          set -euo pipefail
+          mkdir -p ci ci-app
+          gh run download "$CI_RUN_ID" --repo "$GITHUB_REPOSITORY" --name macos-unsigned --dir ci
+          tar -xzf "ci/StaDesk_${VERSION}_aarch64-unsigned.app.tar.gz" -C ci-app
+          python3 .github/scripts/compare_signed_app.py ci-app/StaDesk.app unpacked/StaDesk.app
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+          cache: npm
+          cache-dependency-path: app/package-lock.json
+
+      - name: Sign the updater archive and write the update manifest
+        env:
+          TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
+          TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
+        run: |
+          set -euo pipefail
+          (cd app && npm ci && npx tauri signer sign "../dist/StaDesk_${VERSION}_aarch64.app.tar.gz")
+          test -s "dist/StaDesk_${VERSION}_aarch64.app.tar.gz.sig"
+          gh release view "$TAG" --repo "$GITHUB_REPOSITORY" --json body --jq .body > notes.md
+          python3 .github/scripts/update_manifest.py dist "$VERSION" "$GITHUB_REPOSITORY" "$TAG" notes.md > latest.json
+          cat latest.json
+
+      - name: Attach the updater signature and manifest to the draft
+        run: |
+          set -euo pipefail
+          gh release upload "$TAG" --repo "$GITHUB_REPOSITORY" "dist/StaDesk_${VERSION}_aarch64.app.tar.gz.sig" latest.json

@@ -35,7 +35,7 @@ cargo test --workspace
 cd app && npm ci && npm run tauri build
 ```
 
-Releases are built by GitHub Actions: push a tag `vX.Y.Z` that matches the workspace version and `.github/workflows/release.yml` publishes a release with the macOS `.dmg`, the Windows installer, the Linux `.deb` and `.AppImage`, and the update manifest. The same packages can be built locally:
+Releases are built by GitHub Actions. Pushing a tag `vX.Y.Z` that matches the workspace version runs `.github/workflows/release.yml`, which creates a draft release with the Windows installer and the Linux `.deb` and `.AppImage`, and keeps the unsigned macOS app as the `macos-unsigned` run artifact. The macOS app is then signed with Developer ID and notarized outside CI, and the stapled `StaDesk_X.Y.Z_aarch64.dmg` and `StaDesk_X.Y.Z_aarch64.app.tar.gz` are attached to the draft. `.github/workflows/macos-final-release.yml` checks their hashes, Developer ID, Hardened Runtime and notarization, compares the app with the unsigned build of the same commit, signs the updater archive and attaches it with `latest.json`. The draft is published after that. The same packages can be built locally:
 
 | Platform | Command |
 |---|---|

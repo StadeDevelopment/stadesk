@@ -61,12 +61,11 @@ jobs:
           version="${{ needs.version.outputs.version }}"
           bundle=target/release/bundle
           mkdir -p dist
-          cp "$bundle/dmg/StaDesk_${version}_aarch64.dmg" dist/
-          cp "$bundle/macos/StaDesk.app.tar.gz" "dist/StaDesk_${version}_aarch64.app.tar.gz"
-          cp "$bundle/macos/StaDesk.app.tar.gz.sig" "dist/StaDesk_${version}_aarch64.app.tar.gz.sig"
+          cp "$bundle/dmg/StaDesk_${version}_aarch64.dmg" "dist/StaDesk_${version}_aarch64-unsigned.dmg"
+          tar --no-mac-metadata -czf "dist/StaDesk_${version}_aarch64-unsigned.app.tar.gz" -C "$bundle/macos" StaDesk.app
       - uses: actions/upload-artifact@v4
         with:
-          name: macos
+          name: macos-unsigned
           path: dist/*
           if-no-files-found: error
 
@@ -165,11 +164,13 @@ jobs:
           fetch-tags: true
       - uses: actions/download-artifact@v4
         with:
+          name: linux
           path: dist
-          merge-multiple: true
-      - name: Write release notes and update manifest
-        env:
-          VERSION: ${{ needs.version.outputs.version }}
+      - uses: actions/download-artifact@v4
+        with:
+          name: windows
+          path: dist
+      - name: Write release notes
         run: |
           set -euo pipefail
           previous="$(git describe --tags --abbrev=0 "${GITHUB_REF_NAME}^" 2>/dev/null || true)"
@@ -178,12 +179,11 @@ jobs:
           else
             git log --no-merges --format='- %s' "${GITHUB_REF_NAME}" > notes.md
           fi
-          python3 .github/scripts/update_manifest.py dist "$VERSION" "$GITHUB_REPOSITORY" "$GITHUB_REF_NAME" notes.md > dist/latest.json
-          cat dist/latest.json
-      - name: Publish the release
+      - name: Create the draft release without macOS assets
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
           set -euo pipefail
+          test -z "$(find dist -name '*.dmg' -o -name '*.app.tar.gz*' -o -name 'latest.json')"
           files=(dist/*)
-          gh release create "$GITHUB_REF_NAME" "${files[@]}" --title "StaDesk ${GITHUB_REF_NAME#v}" --notes-file notes.md --verify-tag
+          gh release create "$GITHUB_REF_NAME" "${files[@]}" --draft --title "StaDesk ${GITHUB_REF_NAME#v}" --notes-file notes.md --verify-tag

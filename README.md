@@ -56,7 +56,7 @@ The server prints its **server key** on start. Users enter the server address an
 ## Platform notes
 
 - macOS: allow StaDesk under System Settings → Privacy & Security → Screen Recording (to be viewed) and Accessibility (to be controlled).
-- Linux: WebKitGTK decodes video through GStreamer, so `gstreamer1.0-plugins-good` must be installed (the `.deb` depends on it). On Wayland the desktop asks for consent through its own dialog; remote control needs a desktop that offers the RemoteDesktop portal (GNOME, KDE).
+- Linux: WebKitGTK decodes video through GStreamer, so `gstreamer1.0-plugins-good` must be installed (the `.deb` depends on it). The identity key is kept in the Secret Service through `secret-tool`, so `libsecret-tools` and a running keyring such as GNOME Keyring or KWallet are required; the `.deb` depends on `libsecret-tools`, and AppImage users install it themselves. On Wayland the desktop asks for consent through its own dialog; remote control needs a desktop that offers the RemoteDesktop portal (GNOME, KDE).
 - Windows: needs the WebView2 runtime, which Windows 10 and 11 receive with Edge.
 
 ## License

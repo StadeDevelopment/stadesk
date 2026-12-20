@@ -115,7 +115,7 @@ jobs:
           set -euo pipefail
           (cd app && npm ci && npx tauri signer sign "../dist/StaDesk_${VERSION}_aarch64.app.tar.gz")
           test -s "dist/StaDesk_${VERSION}_aarch64.app.tar.gz.sig"
-          gh release view "$TAG" --repo "$GITHUB_REPOSITORY" --json body --jq .body > notes.md
+          cp ".github/release-notes/$TAG.md" notes.md
           python3 .github/scripts/update_manifest.py dist "$VERSION" "$GITHUB_REPOSITORY" "$TAG" notes.md > latest.json
           cat latest.json
 

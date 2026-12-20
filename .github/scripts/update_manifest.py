@@ -13,9 +13,13 @@ platforms = {
     "windows-x86_64": f"StaDesk_{version}_x64-setup.exe",
 }
 
+release_notes = Path(notes).read_text(encoding="utf-8").strip()
+if not release_notes.startswith("## Türkçe\n") or "\n## English\n" not in release_notes:
+    sys.exit("release notes must hold a Turkish and an English section")
+
 manifest = {
     "version": version,
-    "notes": Path(notes).read_text(encoding="utf-8").strip(),
+    "notes": release_notes,
     "pub_date": datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),
     "platforms": {},
 }

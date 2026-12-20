@@ -175,12 +175,11 @@ jobs:
       - name: Write release notes
         run: |
           set -euo pipefail
-          previous="$(git describe --tags --abbrev=0 "${GITHUB_REF_NAME}^" 2>/dev/null || true)"
-          if [ -n "$previous" ]; then
-            git log --no-merges --format='- %s' "$previous..${GITHUB_REF_NAME}" > notes.md
-          else
-            git log --no-merges --format='- %s' "${GITHUB_REF_NAME}" > notes.md
-          fi
+          notes=".github/release-notes/${GITHUB_REF_NAME}.md"
+          test -s "$notes"
+          head -n 1 "$notes" | grep -qx '## Türkçe'
+          grep -qx '## English' "$notes"
+          cp "$notes" notes.md
       - name: Create the draft release without macOS assets
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}

@@ -98,6 +98,9 @@ jobs:
           tar -xzf "ci/StaDesk_${VERSION}_aarch64-unsigned.app.tar.gz" -C ci-app
           python3 .github/scripts/compare_signed_app.py ci-app/StaDesk.app unpacked/StaDesk.app
 
+      - name: Launch the signed app and verify its Keychain identity across restarts
+        run: python3 .github/scripts/macos_launch_smoke.py unpacked/StaDesk.app
+
       - uses: actions/setup-node@v4
         with:
           node-version: "22"

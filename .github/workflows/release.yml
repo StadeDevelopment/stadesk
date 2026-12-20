@@ -50,6 +50,8 @@ jobs:
       - uses: Swatinem/rust-cache@v2
       - name: Install libvpx
         run: brew install libvpx pkg-config
+      - name: Check the macOS Keychain signing configuration
+        run: python3 .github/scripts/check_macos_keychain_signing.py config .
       - name: Build
         working-directory: app
         run: |

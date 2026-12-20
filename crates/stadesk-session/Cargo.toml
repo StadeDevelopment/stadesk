@@ -7,14 +7,14 @@ publish.workspace = true
 
 [dependencies]
 quinn = { version = "0.11.12", default-features = false, features = ["runtime-tokio", "rustls-ring", "log"] }
-stadesk-codec = { version = "27.0.0", path = "../stadesk-codec" }
-stadesk-core = { version = "27.0.0", path = "../stadesk-core" }
-stadesk-desktop = { version = "27.0.0", path = "../stadesk-desktop" }
-stadesk-net = { version = "27.0.0", path = "../stadesk-net" }
+stadesk-codec = { version = "27.0.1", path = "../stadesk-codec" }
+stadesk-core = { version = "27.0.1", path = "../stadesk-core" }
+stadesk-desktop = { version = "27.0.1", path = "../stadesk-desktop" }
+stadesk-net = { version = "27.0.1", path = "../stadesk-net" }
 thiserror = "2.0.21"
 tokio = { version = "1.54.1", features = ["rt-multi-thread", "sync", "time", "macros"] }
 
 [dev-dependencies]
-stadesk-codec = { version = "27.0.0", path = "../stadesk-codec" }
-stadesk-server = { version = "27.0.0", path = "../stadesk-server" }
+stadesk-codec = { version = "27.0.1", path = "../stadesk-codec" }
+stadesk-server = { version = "27.0.1", path = "../stadesk-server" }
 tokio = { version = "1.54.1", features = ["rt-multi-thread", "macros", "time"] }

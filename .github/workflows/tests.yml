@@ -44,6 +44,8 @@ jobs:
           npm ci
           npx tsc --noEmit -p .
           npm run build
+      - name: Check the macOS Keychain signing configuration
+        run: python3 .github/scripts/check_macos_keychain_signing.py config .
       - name: Format
         run: cargo fmt --all --check
       - name: Lint

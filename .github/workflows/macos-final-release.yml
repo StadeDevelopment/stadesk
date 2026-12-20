@@ -80,6 +80,7 @@ jobs:
           test "$difference" = "Only in unpacked/StaDesk.app/Contents: CodeResources"
           app=unpacked/StaDesk.app
           codesign --verify --deep --strict --verbose=2 "$app"
+          python3 .github/scripts/check_macos_keychain_signing.py app "$app"
           details="$(codesign -dvv "$app" 2>&1)"
           printf '%s\n' "$details" | grep -qx "TeamIdentifier=$TEAM_ID"
           printf '%s\n' "$details" | grep -qx "Identifier=dev.stade.stadesk"

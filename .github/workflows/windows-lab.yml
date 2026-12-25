@@ -2,6 +2,9 @@ name: Windows lab
 
 on:
   workflow_dispatch:
+  push:
+    branches:
+      - "windows-lab/**"
 
 permissions:
   contents: read

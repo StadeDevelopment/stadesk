@@ -58,7 +58,11 @@ impl Tempo {
             NORMAL_INTERVAL
         };
         let rested = finished + (work / WORK_PER_REST).min(LONGEST_REST);
-        self.resume_at = Some(rested.max(begun + interval));
+        let scheduled = self
+            .resume_at
+            .filter(|at| *at <= begun && begun.duration_since(*at) < interval / 2)
+            .unwrap_or(begun);
+        self.resume_at = Some(rested.max(scheduled + interval));
     }
 
     pub(crate) fn choose_speed(&mut self, now: Instant, link_limited: bool) -> Option<i32> {
@@ -115,6 +119,20 @@ mod tests {
     fn a_middling_computer_keeps_thirty_frames() {
         let (tempo, start) = after(ms(20), false);
         assert_eq!(tempo.pause(start), NORMAL_INTERVAL);
+    }
+
+    #[test]
+    fn a_late_wake_up_does_not_lower_the_frame_rate() {
+        let (mut tempo, start) = after(ms(10), false);
+        let mut woke = start;
+        for frame in 1..=30u32 {
+            woke = start + NORMAL_INTERVAL * frame + ms(8);
+            tempo.finished(woke, woke + ms(10), false);
+        }
+        assert_eq!(tempo.pause(woke), NORMAL_INTERVAL - ms(8));
+        let idle = woke + ms(5_000);
+        tempo.finished(idle, idle + ms(10), false);
+        assert_eq!(tempo.pause(idle), NORMAL_INTERVAL);
     }
 
     #[test]

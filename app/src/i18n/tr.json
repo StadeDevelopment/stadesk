@@ -100,5 +100,14 @@
   "updateInstall": "Güncelle ve yeniden başlat",
   "updateInstalling": "Güncelleniyor…",
   "error.updateFailed": "Güncelleme yüklenemedi: {detail}",
-  "error.noUpdate": "Yüklenecek bir güncelleme yok."
+  "error.noUpdate": "Yüklenecek bir güncelleme yok.",
+  "videoSlow": "Bağlantı kuruldu ama henüz görüntü gelmedi. Görüntü yeniden isteniyor. Sürerse karşı cihazda ekranın açık ve kilitsiz olduğunu kontrol et.",
+  "videoUndecodable": "Gelen görüntü bu cihazda çözülemiyor. Yeniden deneniyor…",
+  "linkStalled": "Uzak cihazdan yanıt gelmiyor. Bağlantı bekleniyor, bu sırada kontrol durduruldu.",
+  "endedCaptureFailed": "Uzak cihaz ekranını paylaşamadı. O cihazda ekran kaydı izninin verildiğini ve ekranın kilitli olmadığını kontrol et.",
+  "endedHostStopped": "Uzak cihaz oturumu kapattı.",
+  "endedProtocol": "Oturum beklenmeyen bir veri yüzünden durduruldu. İki cihazda da güncel StaDesk sürümünü kullan.",
+  "endedNetwork": "Uzak cihazla bağlantı koptu.",
+  "captureFailedHere": "Bu cihazın ekranı paylaşılamadı. Ekran kaydı iznini ve ekranın kilitli olmadığını kontrol et.",
+  "dismiss": "Kapat"
 }

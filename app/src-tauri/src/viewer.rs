@@ -1,29 +1,38 @@
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU32, Ordering};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use serde::{Deserialize, Serialize};
 use stadesk_core::StaDeskId;
 use stadesk_desktop::{InputEvent, PointerButton, usage_from_code};
 use stadesk_net::bind_controller_endpoint;
-use stadesk_session::{Delivery, Path, Route, StreamEvent, ViewerSession, connect_pinned};
+use stadesk_session::{
+    Delivery, LinkMonitor, Path, Route, STREAM_BACKLOG, StreamEvent, ViewerSession,
+    connect_monitored,
+};
 use tauri::ipc::{Channel, InvokeResponseBody};
 use tauri::{AppHandle, Emitter, Manager, State, WebviewUrl, WebviewWindowBuilder};
-use tokio::sync::mpsc::{UnboundedReceiver, unbounded_channel};
+use tokio::sync::Semaphore;
+use tokio::sync::mpsc::{Receiver, channel as bounded_channel};
 
 use crate::error::UiError;
 use crate::state::{AppState, lock, resolve_server, unspecified_for};
 
 const MONITOR_INTERVAL: Duration = Duration::from_millis(300);
+const LINK_SILENCE: Duration = Duration::from_secs(12);
+const WINDOW_BACKLOG: usize = 16;
+const WINDOW_PATIENCE: Duration = Duration::from_secs(2);
 const STREAM_START: u8 = 0;
 const STREAM_PACKET: u8 = 1;
 
-type StreamSlot = Arc<tokio::sync::Mutex<Option<UnboundedReceiver<StreamEvent>>>>;
+type StreamSlot = Arc<tokio::sync::Mutex<Option<Receiver<StreamEvent>>>>;
 
 pub struct ViewerEntry {
     session: Option<ViewerSession>,
     stream: StreamSlot,
     attachments: Arc<AtomicU32>,
+    credits: Arc<Semaphore>,
+    link: LinkMonitor,
     _endpoint: quinn::Endpoint,
 }
 
@@ -40,6 +49,43 @@ pub struct Connected {
 struct ViewerEnded {
     session_id: u64,
     reason: String,
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+struct ViewerLink {
+    session_id: u64,
+    stalled: bool,
+}
+
+struct LinkWatch {
+    received: u64,
+    changed_at: Instant,
+    stalled: bool,
+}
+
+impl LinkWatch {
+    fn new(now: Instant) -> Self {
+        Self {
+            received: 0,
+            changed_at: now,
+            stalled: false,
+        }
+    }
+
+    fn observe(&mut self, received: u64, now: Instant) -> Option<bool> {
+        if received != self.received {
+            self.received = received;
+            self.changed_at = now;
+        }
+        let stalled = now.duration_since(self.changed_at) >= LINK_SILENCE;
+        (std::mem::replace(&mut self.stalled, stalled) != stalled).then_some(stalled)
+    }
+}
+
+fn return_credits(credits: &Semaphore, packets: usize) {
+    let missing = WINDOW_BACKLOG.saturating_sub(credits.available_permits());
+    credits.add_permits(packets.min(missing));
 }
 
 pub fn encode_stream_event(event: &StreamEvent) -> Vec<u8> {
@@ -83,19 +129,30 @@ async fn finish(app: &AppHandle, session_id: u64, reason: String) {
 
 fn spawn_monitor(app: AppHandle, session_id: u64) {
     tauri::async_runtime::spawn(async move {
+        let mut watch = LinkWatch::new(Instant::now());
         loop {
             tokio::time::sleep(MONITOR_INTERVAL).await;
             let state = app.state::<AppState>();
-            let finished = {
+            let (finished, received) = {
                 let viewers = lock(&state.viewers);
                 match viewers.get(&session_id) {
-                    Some(entry) => entry
-                        .session
-                        .as_ref()
-                        .is_none_or(ViewerSession::is_finished),
+                    Some(entry) => (
+                        entry
+                            .session
+                            .as_ref()
+                            .is_none_or(ViewerSession::is_finished),
+                        entry.link.received_datagrams(),
+                    ),
                     None => return,
                 }
             };
+            if let Some(stalled) = watch.observe(received, Instant::now()) {
+                let link = ViewerLink {
+                    session_id,
+                    stalled,
+                };
+                let _ = app.emit("viewer-link", link);
+            }
             if finished {
                 let entry = lock(&state.viewers).remove(&session_id);
                 let reason = match entry.and_then(|mut entry| entry.session.take()) {
@@ -154,12 +211,12 @@ pub async fn connect_to(
     let server = resolve_server(&config).await.map_err(UiError::from)?;
     let endpoint =
         bind_controller_endpoint(unspecified_for(&server.address)).map_err(UiError::from)?;
-    let (channel, path) =
-        connect_pinned(&endpoint, &server, &state.identity, &pin, Route::Automatic)
+    let (channel, path, link) =
+        connect_monitored(&endpoint, &server, &state.identity, &pin, Route::Automatic)
             .await
             .map_err(UiError::from)?;
     state.save_viewer_pin(&pin)?;
-    let (packets, stream) = unbounded_channel();
+    let (packets, stream) = bounded_channel(STREAM_BACKLOG);
     let pending_app = app.clone();
     let password = password.filter(|password| !password.is_empty());
     let session = ViewerSession::start_with(
@@ -179,6 +236,8 @@ pub async fn connect_to(
             session: Some(session),
             stream: Arc::new(tokio::sync::Mutex::new(Some(stream))),
             attachments: Arc::new(AtomicU32::new(0)),
+            credits: Arc::new(Semaphore::new(WINDOW_BACKLOG)),
+            link,
             _endpoint: endpoint,
         },
     );
@@ -213,12 +272,16 @@ pub async fn attach_stream(
     session_id: u64,
     channel: Channel,
 ) -> Result<(), UiError> {
-    let (slot, attachments) = {
+    let (slot, attachments, credits) = {
         let viewers = lock(&state.viewers);
         let entry = viewers
             .get(&session_id)
             .ok_or_else(|| UiError::new("unknownSession"))?;
-        (Arc::clone(&entry.stream), Arc::clone(&entry.attachments))
+        (
+            Arc::clone(&entry.stream),
+            Arc::clone(&entry.attachments),
+            Arc::clone(&entry.credits),
+        )
     };
     let mut receiver = slot
         .lock()
@@ -231,8 +294,12 @@ pub async fn attach_stream(
     {
         session.request_keyframe();
     }
+    return_credits(&credits, WINDOW_BACKLOG);
     tauri::async_runtime::spawn(async move {
         while let Some(event) = receiver.recv().await {
+            if let Ok(Ok(credit)) = tokio::time::timeout(WINDOW_PATIENCE, credits.acquire()).await {
+                credit.forget();
+            }
             let body = InvokeResponseBody::Raw(encode_stream_event(&event));
             if channel.send(body).is_err() {
                 *slot.lock().await = Some(receiver);
@@ -240,6 +307,20 @@ pub async fn attach_stream(
             }
         }
     });
+    Ok(())
+}
+
+#[tauri::command]
+pub fn stream_consumed(
+    state: State<'_, AppState>,
+    session_id: u64,
+    packets: usize,
+) -> Result<(), UiError> {
+    let viewers = lock(&state.viewers);
+    let entry = viewers
+        .get(&session_id)
+        .ok_or_else(|| UiError::new("unknownSession"))?;
+    return_credits(&entry.credits, packets);
     Ok(())
 }
 
@@ -335,6 +416,35 @@ pub async fn disconnect(app: AppHandle, session_id: u64) -> Result<(), UiError> 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn link_silence_is_reported_once_and_cleared_by_traffic() {
+        let start = Instant::now();
+        let mut watch = LinkWatch::new(start);
+        assert_eq!(watch.observe(5, start + Duration::from_secs(1)), None);
+        assert_eq!(watch.observe(5, start + Duration::from_secs(12)), None);
+        assert_eq!(
+            watch.observe(5, start + Duration::from_secs(13)),
+            Some(true)
+        );
+        assert_eq!(watch.observe(5, start + Duration::from_secs(20)), None);
+        assert_eq!(
+            watch.observe(6, start + Duration::from_secs(21)),
+            Some(false)
+        );
+    }
+
+    #[test]
+    fn returned_credits_never_exceed_the_window_backlog() {
+        let credits = Semaphore::new(WINDOW_BACKLOG);
+        return_credits(&credits, 50);
+        assert_eq!(credits.available_permits(), WINDOW_BACKLOG);
+        credits.try_acquire_many(3).unwrap().forget();
+        return_credits(&credits, 1);
+        assert_eq!(credits.available_permits(), WINDOW_BACKLOG - 2);
+        return_credits(&credits, usize::MAX);
+        assert_eq!(credits.available_permits(), WINDOW_BACKLOG);
+    }
 
     #[test]
     fn stream_events_use_the_documented_binary_layout() {

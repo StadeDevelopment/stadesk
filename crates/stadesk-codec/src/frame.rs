@@ -29,6 +29,47 @@ fn chroma_from_rgb(red: i32, green: i32, blue: i32) -> (u8, u8) {
     (u as u8, v as u8)
 }
 
+fn luma_row(bgra: &[u8], luma: &mut [u8]) {
+    for (pixel, value) in bgra.as_chunks::<BGRA_BYTES>().0.iter().zip(luma) {
+        *value = luma_from_rgb(
+            i32::from(pixel[2]),
+            i32::from(pixel[1]),
+            i32::from(pixel[0]),
+        );
+    }
+}
+
+fn chroma_rows(top: &[u8], bottom: &[u8], u_row: &mut [u8], v_row: &mut [u8]) {
+    const PAIR_BYTES: usize = 2 * BGRA_BYTES;
+    let (top_pairs, top_rest) = top.as_chunks::<PAIR_BYTES>();
+    let (bottom_pairs, bottom_rest) = bottom.as_chunks::<PAIR_BYTES>();
+    for (((above, below), u), v) in top_pairs
+        .iter()
+        .zip(bottom_pairs)
+        .zip(u_row.iter_mut())
+        .zip(v_row.iter_mut())
+    {
+        let average = |channel: usize| {
+            let sum = i32::from(above[channel])
+                + i32::from(above[channel + BGRA_BYTES])
+                + i32::from(below[channel])
+                + i32::from(below[channel + BGRA_BYTES]);
+            (sum + 2) >> 2
+        };
+        (*u, *v) = chroma_from_rgb(average(2), average(1), average(0));
+    }
+    if let (Some(u), Some(v), [above, ..]) = (
+        u_row.get_mut(top_pairs.len()),
+        v_row.get_mut(top_pairs.len()),
+        top_rest.as_chunks::<BGRA_BYTES>().0,
+    ) {
+        let below = bottom_rest.as_chunks::<BGRA_BYTES>().0[0];
+        let average =
+            |channel: usize| (i32::from(above[channel]) + i32::from(below[channel]) + 1) >> 1;
+        (*u, *v) = chroma_from_rgb(average(2), average(1), average(0));
+    }
+}
+
 fn clamp_channel(value: i32) -> u8 {
     value.clamp(0, 255) as u8
 }
@@ -111,54 +152,71 @@ impl I420Frame {
         bgra: &[u8],
         stride: usize,
     ) -> Result<Self, CodecError> {
-        validate(width, height)?;
-        let row_bytes = width as usize * BGRA_BYTES;
-        let rows = height as usize;
+        let mut frame = Self::black(width, height)?;
+        frame.write_bgra(bgra, stride, |_| true)?;
+        Ok(frame)
+    }
+
+    pub fn update_from_bgra(
+        &mut self,
+        previous: &[u8],
+        current: &[u8],
+        stride: usize,
+    ) -> Result<bool, CodecError> {
+        let row_bytes = self.width as usize * BGRA_BYTES;
+        let rows = self.height as usize;
+        if previous.len() != current.len() {
+            return Err(CodecError::BufferTooSmall);
+        }
+        self.write_bgra(current, stride, |chroma_row| {
+            let first = 2 * chroma_row;
+            (first..(first + 2).min(rows)).any(|row| {
+                let line = row * stride..row * stride + row_bytes;
+                previous[line.clone()] != current[line]
+            })
+        })
+    }
+
+    fn write_bgra(
+        &mut self,
+        bgra: &[u8],
+        stride: usize,
+        wanted: impl Fn(usize) -> bool,
+    ) -> Result<bool, CodecError> {
+        let columns = self.width as usize;
+        let rows = self.height as usize;
+        let row_bytes = columns * BGRA_BYTES;
         if stride < row_bytes || bgra.len() < stride * (rows - 1) + row_bytes {
             return Err(CodecError::BufferTooSmall);
         }
-        let mut frame = Self::black(width, height)?;
-        let columns = width as usize;
-        let chroma_width = frame.chroma_width();
-        let chroma_height = frame.chroma_height();
-        let (y_plane, u_plane, v_plane) = frame.planes_mut();
-        let pixel = |x: usize, y: usize| -> (i32, i32, i32) {
-            let offset = y * stride + x * BGRA_BYTES;
-            (
-                i32::from(bgra[offset + 2]),
-                i32::from(bgra[offset + 1]),
-                i32::from(bgra[offset]),
-            )
-        };
-        for y in 0..rows {
-            for x in 0..columns {
-                let (red, green, blue) = pixel(x, y);
-                y_plane[y * columns + x] = luma_from_rgb(red, green, blue);
+        let chroma_width = self.chroma_width();
+        let chroma_height = self.chroma_height();
+        let (y_plane, u_plane, v_plane) = self.planes_mut();
+        let mut changed = false;
+        for chroma_row in 0..chroma_height {
+            if !wanted(chroma_row) {
+                continue;
             }
-        }
-        for chroma_y in 0..chroma_height {
-            for chroma_x in 0..chroma_width {
-                let (mut red, mut green, mut blue, mut count) = (0, 0, 0, 0);
-                for y in (2 * chroma_y)..(2 * chroma_y + 2).min(rows) {
-                    for x in (2 * chroma_x)..(2 * chroma_x + 2).min(columns) {
-                        let (r, g, b) = pixel(x, y);
-                        red += r;
-                        green += g;
-                        blue += b;
-                        count += 1;
-                    }
-                }
-                let half = count / 2;
-                let (u, v) = chroma_from_rgb(
-                    (red + half) / count,
-                    (green + half) / count,
-                    (blue + half) / count,
+            changed = true;
+            let top = 2 * chroma_row;
+            let bottom = (top + 1).min(rows - 1);
+            let line = |row: usize| &bgra[row * stride..row * stride + row_bytes];
+            luma_row(line(top), &mut y_plane[top * columns..(top + 1) * columns]);
+            if bottom != top {
+                luma_row(
+                    line(bottom),
+                    &mut y_plane[bottom * columns..(bottom + 1) * columns],
                 );
-                u_plane[chroma_y * chroma_width + chroma_x] = u;
-                v_plane[chroma_y * chroma_width + chroma_x] = v;
             }
+            let chroma = chroma_row * chroma_width..(chroma_row + 1) * chroma_width;
+            chroma_rows(
+                line(top),
+                line(bottom),
+                &mut u_plane[chroma.clone()],
+                &mut v_plane[chroma],
+            );
         }
-        Ok(frame)
+        Ok(changed)
     }
 
     pub fn to_bgra(&self) -> Vec<u8> {
@@ -300,5 +358,90 @@ pub(crate) mod tests {
             .max()
             .unwrap();
         assert!(worst <= 40, "worst channel error {worst}");
+    }
+
+    fn reference_conversion(width: usize, height: usize, bgra: &[u8]) -> I420Frame {
+        let mut frame = I420Frame::black(width as u32, height as u32).unwrap();
+        let chroma_width = frame.chroma_width();
+        let chroma_height = frame.chroma_height();
+        let (y_plane, u_plane, v_plane) = frame.planes_mut();
+        let channel = |x: usize, y: usize, c: usize| i32::from(bgra[(y * width + x) * 4 + c]);
+        for y in 0..height {
+            for x in 0..width {
+                y_plane[y * width + x] =
+                    luma_from_rgb(channel(x, y, 2), channel(x, y, 1), channel(x, y, 0));
+            }
+        }
+        for cy in 0..chroma_height {
+            for cx in 0..chroma_width {
+                let mut sums = [0i32; 3];
+                let mut count = 0;
+                for y in 2 * cy..(2 * cy + 2).min(height) {
+                    for x in 2 * cx..(2 * cx + 2).min(width) {
+                        for (c, sum) in sums.iter_mut().enumerate() {
+                            *sum += channel(x, y, c);
+                        }
+                        count += 1;
+                    }
+                }
+                let [b, g, r] = sums.map(|sum| (sum + count / 2) / count);
+                (
+                    u_plane[cy * chroma_width + cx],
+                    v_plane[cy * chroma_width + cx],
+                ) = chroma_from_rgb(r, g, b);
+            }
+        }
+        frame
+    }
+
+    fn scattered_bgra(width: usize, height: usize, seed: u32) -> Vec<u8> {
+        let mut value = seed;
+        (0..width * height * 4)
+            .map(|_| {
+                value = value.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+                (value >> 24) as u8
+            })
+            .collect()
+    }
+
+    #[test]
+    fn conversion_matches_the_reference_for_even_and_odd_sizes() {
+        for (width, height) in [(1, 1), (2, 1), (1, 2), (5, 3), (16, 16), (33, 17), (64, 31)] {
+            let bgra = scattered_bgra(width, height, 7);
+            assert_eq!(
+                I420Frame::from_bgra(width as u32, height as u32, &bgra, width * 4).unwrap(),
+                reference_conversion(width, height, &bgra),
+                "{width}x{height}"
+            );
+        }
+    }
+
+    #[test]
+    fn partial_update_equals_a_full_conversion_and_reports_changes() {
+        let (width, height) = (33usize, 17usize);
+        let previous = scattered_bgra(width, height, 3);
+        for row in 0..height {
+            let mut current = previous.clone();
+            current[(row * width + 32) * 4] ^= 0xff;
+            let mut frame =
+                I420Frame::from_bgra(width as u32, height as u32, &previous, width * 4).unwrap();
+            assert!(
+                frame
+                    .update_from_bgra(&previous, &current, width * 4)
+                    .unwrap()
+            );
+            assert_eq!(frame, reference_conversion(width, height, &current));
+        }
+        let mut frame =
+            I420Frame::from_bgra(width as u32, height as u32, &previous, width * 4).unwrap();
+        assert!(
+            !frame
+                .update_from_bgra(&previous, &previous, width * 4)
+                .unwrap()
+        );
+        assert_eq!(
+            frame.update_from_bgra(&previous[..8], &previous, width * 4),
+            Err(CodecError::BufferTooSmall)
+        );
     }
 }

@@ -332,7 +332,7 @@ async fn packet_delivery_hands_out_the_encoded_stream() -> TestResult {
         Route::Automatic,
     )
     .await?;
-    let (packets, mut stream) = tokio::sync::mpsc::unbounded_channel();
+    let (packets, mut stream) = tokio::sync::mpsc::channel(stadesk_session::STREAM_BACKLOG);
     let viewer =
         ViewerSession::start_with(channel, Some(PASSWORD), || {}, Delivery::Packets(packets))
             .await?;

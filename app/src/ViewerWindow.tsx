@@ -1,16 +1,24 @@
 import { useEffect, useRef, useState } from "react";
 import { Channel } from "@tauri-apps/api/core";
-import { api } from "./api";
-import { useT } from "./i18n";
+import { api, events } from "./api";
+import { useT, type Key } from "./i18n";
 import { InputQueue, buttonName, containedBox, toImagePixel, wheelSteps } from "./input";
 import { parseStreamMessage, StreamPlayer, type PlayerStatus } from "./video";
 import { BrandMark, Icon } from "./icons";
+
+const STATUS_TEXT: Record<Exclude<PlayerStatus, "playing">, Key> = {
+  waiting: "waitingForVideo",
+  slow: "videoSlow",
+  unsupported: "videoUnsupported",
+  undecodable: "videoUndecodable",
+};
 
 export function ViewerWindow({ sessionId }: { sessionId: number }) {
   const t = useT();
   const canvas = useRef<HTMLCanvasElement>(null);
   const size = useRef({ width: 0, height: 0 });
   const [status, setStatus] = useState<PlayerStatus>("waiting");
+  const [stalled, setStalled] = useState(false);
   const [fullscreen, setFullscreen] = useState(false);
 
   useEffect(() => {
@@ -18,8 +26,34 @@ export function ViewerWindow({ sessionId }: { sessionId: number }) {
     if (!element) {
       return;
     }
-    const player = new StreamPlayer(element, setStatus, () => {
-      api.requestKeyframe(sessionId).catch(() => undefined);
+    const control = { visible: false, stalled: false };
+    const controllable = () => control.visible && !control.stalled;
+    const queue = new InputQueue((events) => {
+      api.sendInput(sessionId, events).catch(() => undefined);
+    });
+    const player = new StreamPlayer(element, {
+      status: (next) => {
+        control.visible = next === "playing";
+        if (!control.visible) {
+          queue.releaseAll();
+        }
+        setStatus(next);
+      },
+      needKeyframe: () => {
+        api.requestKeyframe(sessionId).catch(() => undefined);
+      },
+      consumed: (packets) => {
+        api.streamConsumed(sessionId, packets).catch(() => undefined);
+      },
+    });
+    const link = events.viewerLink((event) => {
+      if (event.sessionId === sessionId) {
+        if (event.stalled) {
+          queue.releaseAll();
+        }
+        control.stalled = event.stalled;
+        setStalled(event.stalled);
+      }
     });
     const channel = new Channel<ArrayBuffer>();
     channel.onmessage = (buffer) => {
@@ -36,9 +70,6 @@ export function ViewerWindow({ sessionId }: { sessionId: number }) {
     };
     api.attachStream(sessionId, channel).catch(() => undefined);
 
-    const queue = new InputQueue((events) => {
-      api.sendInput(sessionId, events).catch(() => undefined);
-    });
     const pixel = (event: MouseEvent) => {
       const { width, height } = size.current;
       if (width === 0) {
@@ -48,6 +79,9 @@ export function ViewerWindow({ sessionId }: { sessionId: number }) {
       return toImagePixel(event.clientX, event.clientY, box, width, height);
     };
     const onMove = (event: MouseEvent) => {
+      if (!controllable()) {
+        return;
+      }
       const position = pixel(event);
       if (position) {
         queue.move(position.x, position.y);
@@ -57,6 +91,9 @@ export function ViewerWindow({ sessionId }: { sessionId: number }) {
       event.preventDefault();
       if (pressed) {
         element.focus();
+      }
+      if (!controllable()) {
+        return;
       }
       const position = pixel(event);
       if (position) {
@@ -69,11 +106,14 @@ export function ViewerWindow({ sessionId }: { sessionId: number }) {
     };
     const onWheel = (event: WheelEvent) => {
       event.preventDefault();
+      if (!controllable()) {
+        return;
+      }
       queue.wheel(wheelSteps(event.deltaX, event.deltaMode) * -1, wheelSteps(event.deltaY, event.deltaMode));
     };
     const onKey = (pressed: boolean) => (event: KeyboardEvent) => {
       event.preventDefault();
-      if (pressed && event.repeat) {
+      if (!controllable() || (pressed && event.repeat)) {
         return;
       }
       queue.key(event.code, pressed);
@@ -95,6 +135,8 @@ export function ViewerWindow({ sessionId }: { sessionId: number }) {
     element.focus();
     return () => {
       queue.releaseAll();
+      channel.onmessage = () => undefined;
+      link.then((stop) => stop());
       player.close();
       element.removeEventListener("mousemove", onMove);
       element.removeEventListener("mousedown", down);
@@ -145,8 +187,10 @@ export function ViewerWindow({ sessionId }: { sessionId: number }) {
         </button>
       </div>
       <canvas ref={canvas} className="screen" tabIndex={0} />
-      {status !== "playing" && (
-        <div className="viewer-status">{status === "unsupported" ? t("videoUnsupported") : t("waitingForVideo")}</div>
+      {(stalled || status !== "playing") && (
+        <div className="viewer-status" role="status">
+          <p>{t(stalled ? "linkStalled" : status === "playing" ? "waitingForVideo" : STATUS_TEXT[status])}</p>
+        </div>
       )}
     </div>
   );

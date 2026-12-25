@@ -1,15 +1,19 @@
 mod connect;
 mod error;
 mod host;
+mod input_queue;
 mod message;
+mod pipeline;
 mod source;
 mod viewer;
 
-pub use connect::{HostService, HostStatus, Path, Route, connect, connect_pinned};
+pub use connect::{
+    HostService, HostStatus, LinkMonitor, Path, Route, connect, connect_monitored, connect_pinned,
+};
 pub use error::SessionError;
 pub use host::{Approval, HostDelegate, HostSettings, serve};
 pub use message::{ByeReason, CODEC_VP9, ControllerMessage, HostMessage};
 pub use source::{
     DesktopProvider, FrameSource, InputSink, OpenedDesktop, ScreenProvider, bitrate_for,
 };
-pub use viewer::{Delivery, StreamEvent, VideoFrame, ViewerSession};
+pub use viewer::{Delivery, STREAM_BACKLOG, StreamEvent, VideoFrame, ViewerSession};

@@ -11,7 +11,7 @@ import {
   type UiError,
   type UpdateInfo,
 } from "./api";
-import { useErrorText, useT } from "./i18n";
+import { useErrorText, useT, type Key } from "./i18n";
 import { BrandMark, Icon, type IconName } from "./icons";
 
 type Props = { overview: Overview; onOverview: (overview: Overview) => void };
@@ -514,11 +514,21 @@ function SettingsPage({ overview, onOverview, onClose }: Props & { onClose: () =
   );
 }
 
+const ENDED_TEXT: Record<string, Key> = {
+  CaptureFailed: "endedCaptureFailed",
+  HostStopped: "endedHostStopped",
+  ProtocolError: "endedProtocol",
+  network: "endedNetwork",
+  closed: "endedNetwork",
+  timeout: "endedNetwork",
+};
+
 export function MainWindow({ overview, onOverview }: Props) {
   const t = useT();
   const [settingsOpen, setSettingsOpen] = useState(false);
   const [requests, setRequests] = useState<AccessRequestEvent[]>([]);
   const [sessions, setSessions] = useState<HostSessionEvent[]>([]);
+  const [notice, setNotice] = useState<Key | null>(null);
 
   useEffect(() => {
     const refresh = () => api.overview().then(onOverview).catch(() => undefined);
@@ -531,12 +541,16 @@ export function MainWindow({ overview, onOverview }: Props) {
       events.accessRequestClosed((requestId) =>
         setRequests((current) => current.filter((request) => request.requestId !== requestId)),
       ),
-      events.hostSession((session) =>
+      events.hostSession((session) => {
         setSessions((current) => [
           ...current.filter((existing) => existing.peerId !== session.peerId),
           ...(session.active ? [session] : []),
-        ]),
-      ),
+        ]);
+        if (session.reason === "CaptureFailed") {
+          setNotice("captureFailedHere");
+        }
+      }),
+      events.viewerEnded((ended) => setNotice(ENDED_TEXT[ended.reason] ?? null)),
     ];
     return () => {
       subscriptions.forEach((subscription) => subscription.then((stop) => stop()));
@@ -552,8 +566,16 @@ export function MainWindow({ overview, onOverview }: Props) {
         onToggleSettings={() => setSettingsOpen(!settingsOpen)}
       />
       <main className="content">
-        {sessions.length > 0 && (
+        {(sessions.length > 0 || notice) && (
           <div className="banners">
+            {notice && (
+              <div className="banner notice" role="alert">
+                <span>{t(notice)}</span>
+                <button type="button" className="pill" onClick={() => setNotice(null)} aria-label={t("dismiss")}>
+                  <Icon name="close" size={20} />
+                </button>
+              </div>
+            )}
             {sessions.map((session) => (
               <div key={session.peerId} className="banner">
                 <span className="status-dot status-online" />

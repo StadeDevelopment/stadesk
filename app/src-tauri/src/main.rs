@@ -75,6 +75,7 @@ fn main() {
             update::install_update,
             viewer::connect_to,
             viewer::attach_stream,
+            viewer::stream_consumed,
             viewer::send_input,
             viewer::request_keyframe,
             viewer::disconnect,

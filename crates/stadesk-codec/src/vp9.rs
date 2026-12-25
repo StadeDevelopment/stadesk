@@ -24,6 +24,12 @@ const MAX_THREADS: u32 = 8;
 const MAX_SPEED: i32 = 9;
 const DEFAULT_SPEED: i32 = 8;
 const DEFAULT_USAGE: c_uint = 0;
+const DEFAULT_THREAD_LIMIT: u32 = 4;
+const RATE_BUFFER_MS: c_uint = 1_000;
+const RATE_BUFFER_START_MS: c_uint = 500;
+const RATE_BUFFER_TARGET_MS: c_uint = 600;
+const MAX_KEYFRAME_PERCENT: c_int = 1_500;
+const NOMINAL_FRAME_MS: u32 = 33;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct EncoderSettings {
@@ -37,9 +43,9 @@ pub struct EncoderSettings {
 impl EncoderSettings {
     pub fn new(width: u32, height: u32, bitrate_kbps: u32) -> Self {
         let threads = std::thread::available_parallelism()
-            .map(|count| count.get() as u32)
+            .map(|count| count.get() as u32 / 2)
             .unwrap_or(1)
-            .clamp(1, MAX_THREADS);
+            .clamp(1, DEFAULT_THREAD_LIMIT);
         Self {
             width,
             height,
@@ -167,6 +173,9 @@ impl Vp9Encoder {
         config.g_error_resilient = 0;
         config.rc_end_usage = vpx_rc_mode::VPX_CBR;
         config.rc_target_bitrate = settings.bitrate_kbps;
+        config.rc_buf_sz = RATE_BUFFER_MS;
+        config.rc_buf_initial_sz = RATE_BUFFER_START_MS;
+        config.rc_buf_optimal_sz = RATE_BUFFER_TARGET_MS;
         config.kf_mode = vpx_kf_mode::VPX_KF_FIXED;
 
         let mut encoder = Self {
@@ -196,6 +205,10 @@ impl Vp9Encoder {
             vp9e_tune_content::VP9E_CONTENT_SCREEN as c_int,
         )?;
         encoder.control(vp8e_enc_control_id::VP9E_SET_AQ_MODE, CYCLIC_REFRESH_AQ)?;
+        encoder.control(
+            vp8e_enc_control_id::VP8E_SET_MAX_INTRA_BITRATE_PCT,
+            MAX_KEYFRAME_PERCENT,
+        )?;
         encoder.control(vp8e_enc_control_id::VP9E_SET_ROW_MT, 1)?;
         encoder.control(
             vp8e_enc_control_id::VP9E_SET_TILE_COLUMNS,
@@ -279,7 +292,7 @@ impl Vp9Encoder {
                 self.context.as_mut_ptr(),
                 &image,
                 timestamp,
-                1,
+                NOMINAL_FRAME_MS.into(),
                 flags,
                 VPX_DL_REALTIME as vpx_enc_deadline_t,
             )
@@ -615,5 +628,33 @@ mod tests {
             .unwrap()
             .unwrap();
         assert_eq!(frames.len(), 1);
+    }
+
+    #[test]
+    fn repeating_a_still_image_refines_the_first_keyframe() {
+        let (width, height) = (1280u32, 720u32);
+        let mut value = 11u32;
+        let mut bgra = vec![255u8; (width * height * 4) as usize];
+        for block in bgra.chunks_mut(16) {
+            value = value.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+            if value >> 31 == 1 {
+                block.fill(30);
+            }
+        }
+        let original = I420Frame::from_bgra(width, height, &bgra, width as usize * 4).unwrap();
+        let mut encoder = Vp9Encoder::new(EncoderSettings::new(width, height, 1_800)).unwrap();
+        let mut decoder = Vp9Decoder::new(2).unwrap();
+        let mut quality = Vec::new();
+        let mut sizes = Vec::new();
+        for index in 0..14 {
+            for packet in encoder.encode(&original, index * 100, false).unwrap() {
+                sizes.push(packet.data.len());
+                for decoded in decoder.decode(&packet.data).unwrap() {
+                    quality.push(luma_psnr(&original, &decoded));
+                }
+            }
+        }
+        println!("{sizes:?} {quality:.1?}");
+        assert!(quality[13] > quality[0]);
     }
 }

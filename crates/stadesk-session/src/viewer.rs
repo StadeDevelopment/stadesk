@@ -1,5 +1,4 @@
 use std::sync::Arc;
-use std::sync::mpsc as std_mpsc;
 use std::time::Duration;
 
 use stadesk_codec::{I420Frame, Vp9Decoder};
@@ -15,6 +14,8 @@ use crate::message::{ByeReason, CODEC_VP9, ControllerMessage, HostMessage};
 
 const ACCESS_TIMEOUT: Duration = Duration::from_secs(90);
 const DECODER_THREADS: u32 = 4;
+const DECODE_BACKLOG: usize = 8;
+pub const STREAM_BACKLOG: usize = 32;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct VideoFrame {
@@ -42,37 +43,38 @@ pub enum StreamEvent {
 
 pub enum Delivery {
     Decoded,
-    Packets(mpsc::UnboundedSender<StreamEvent>),
+    Packets(mpsc::Sender<StreamEvent>),
 }
 
 enum StreamTarget {
-    Decoder(std_mpsc::Sender<DecodeCommand>),
-    Packets(mpsc::UnboundedSender<StreamEvent>),
+    Decoder(mpsc::Sender<DecodeCommand>),
+    Packets(mpsc::Sender<StreamEvent>),
 }
 
 impl StreamTarget {
-    fn start(&self, width: u32, height: u32) {
+    async fn start(&self, width: u32, height: u32) {
         match self {
             Self::Decoder(decoder) => {
-                let _ = decoder.send(DecodeCommand::Start);
+                let _ = decoder.send(DecodeCommand::Start).await;
             }
             Self::Packets(packets) => {
-                let _ = packets.send(StreamEvent::Start { width, height });
+                let _ = packets.send(StreamEvent::Start { width, height }).await;
             }
         }
     }
 
-    fn packet(&self, timestamp_ms: i64, keyframe: bool, data: Vec<u8>) {
+    async fn packet(&self, timestamp_ms: i64, keyframe: bool, data: Vec<u8>) {
         match self {
             Self::Decoder(decoder) => {
-                let _ = decoder.send(DecodeCommand::Packet(data));
+                let _ = decoder.send(DecodeCommand::Packet(data)).await;
             }
             Self::Packets(packets) => {
-                let _ = packets.send(StreamEvent::Packet {
+                let event = StreamEvent::Packet {
                     timestamp_ms,
                     keyframe,
                     data,
-                });
+                };
+                let _ = packets.send(event).await;
             }
         }
     }
@@ -85,6 +87,29 @@ async fn send_message(
     Ok(sender.send(&message.encode()?).await?)
 }
 
+fn without_superseded(messages: Vec<ControllerMessage>) -> Vec<ControllerMessage> {
+    let is_move = |message: &ControllerMessage| {
+        matches!(
+            message,
+            ControllerMessage::Input(InputEvent::PointerMove { .. })
+        )
+    };
+    let mut kept: Vec<ControllerMessage> = Vec::with_capacity(messages.len());
+    let mut keyframe_requested = false;
+    for message in messages {
+        if message == ControllerMessage::KeyframeRequest
+            && std::mem::replace(&mut keyframe_requested, true)
+        {
+            continue;
+        }
+        match kept.last_mut() {
+            Some(last) if is_move(&message) && is_move(last) => *last = message,
+            _ => kept.push(message),
+        }
+    }
+    kept
+}
+
 async fn receive_message(
     receiver: &mut SecureReceiver,
 ) -> Result<Option<HostMessage>, SessionError> {
@@ -95,14 +120,14 @@ async fn receive_message(
 }
 
 fn run_decoder(
-    commands: std_mpsc::Receiver<DecodeCommand>,
+    mut commands: mpsc::Receiver<DecodeCommand>,
     frames: watch::Sender<Option<VideoFrame>>,
     control: mpsc::UnboundedSender<ControllerMessage>,
 ) {
     let mut decoder: Option<Vp9Decoder> = None;
     let mut sequence = 0u64;
     let mut waiting_for_keyframe = false;
-    while let Ok(command) = commands.recv() {
+    while let Some(command) = commands.blocking_recv() {
         match command {
             DecodeCommand::Start => {
                 decoder = Vp9Decoder::new(DECODER_THREADS).ok();
@@ -190,7 +215,7 @@ impl ViewerSession {
         let (frame_sender, frames) = watch::channel(None);
         let target = match delivery {
             Delivery::Decoded => {
-                let (decode_sender, decode_commands) = std_mpsc::channel();
+                let (decode_sender, decode_commands) = mpsc::channel(DECODE_BACKLOG);
                 let decoder_control = control.clone();
                 std::thread::Builder::new()
                     .name("stadesk-decoder".to_owned())
@@ -204,10 +229,15 @@ impl ViewerSession {
         let finished = tokio::spawn(async move {
             let outgoing = async {
                 while let Some(message) = control_receiver.recv().await {
-                    let closing = message == ControllerMessage::Bye;
-                    send_message(&mut sender, &message).await?;
-                    if closing {
-                        return Ok::<Option<ByeReason>, SessionError>(Some(ByeReason::Normal));
+                    let mut waiting = vec![message];
+                    while let Ok(next) = control_receiver.try_recv() {
+                        waiting.push(next);
+                    }
+                    for message in without_superseded(waiting) {
+                        send_message(&mut sender, &message).await?;
+                        if message == ControllerMessage::Bye {
+                            return Ok::<Option<ByeReason>, SessionError>(Some(ByeReason::Normal));
+                        }
                     }
                 }
                 Ok(Some(ByeReason::Normal))
@@ -223,13 +253,13 @@ impl ViewerSession {
                             if codec != CODEC_VP9 {
                                 return Err(SessionError::Protocol);
                             }
-                            target.start(width, height);
+                            target.start(width, height).await;
                         }
                         Some(HostMessage::VideoFrame {
                             timestamp_ms,
                             keyframe,
                             data,
-                        }) => target.packet(timestamp_ms, keyframe, data),
+                        }) => target.packet(timestamp_ms, keyframe, data).await,
                         Some(HostMessage::Bye(reason)) => return Ok(Some(reason)),
                         None => return Ok(None),
                         Some(HostMessage::AccessResponse(_)) => return Err(SessionError::Protocol),
@@ -286,5 +316,38 @@ impl ViewerSession {
     pub async fn close(self) -> Result<ByeReason, SessionError> {
         let _ = self.control.send(ControllerMessage::Bye);
         self.wait().await
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn queued_moves_and_keyframe_requests_collapse_in_order() {
+        let moved = |x| ControllerMessage::Input(InputEvent::PointerMove { x, y: 0 });
+        let key = |pressed| ControllerMessage::Input(InputEvent::Key { usage: 4, pressed });
+        let kept = without_superseded(vec![
+            moved(1),
+            moved(2),
+            ControllerMessage::KeyframeRequest,
+            key(true),
+            moved(3),
+            ControllerMessage::KeyframeRequest,
+            moved(4),
+            key(false),
+            ControllerMessage::Bye,
+        ]);
+        assert_eq!(
+            kept,
+            [
+                moved(2),
+                ControllerMessage::KeyframeRequest,
+                key(true),
+                moved(4),
+                key(false),
+                ControllerMessage::Bye,
+            ]
+        );
     }
 }

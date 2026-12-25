@@ -1,19 +1,20 @@
 use std::future::Future;
 use std::pin::Pin;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, Mutex, PoisonError, mpsc as std_mpsc};
+use std::sync::{Arc, Mutex, PoisonError};
 use std::time::{Duration, Instant};
 
-use stadesk_codec::{EncoderSettings, I420Frame, Vp9Encoder};
 use stadesk_core::{AccessDecision, AccessGate, AccessResponse, PublicIdentity, StaDeskId};
-use stadesk_desktop::{DesktopError, InputEvent};
+use stadesk_desktop::DesktopError;
 use stadesk_net::{SecureChannel, SecureReceiver, SecureSender};
 use tokio::sync::mpsc;
 use tokio::time::timeout;
 
 use crate::error::SessionError;
+use crate::input_queue::{InputCommand, InputQueue};
 use crate::message::{ByeReason, CODEC_VP9, ControllerMessage, HostMessage};
-use crate::source::{DesktopProvider, InputSink, bitrate_for};
+use crate::pipeline::{Encoded, Pipeline};
+use crate::source::{DesktopProvider, InputSink};
 
 const ACCESS_TIMEOUT: Duration = Duration::from_secs(30);
 const PROMPT_TIMEOUT: Duration = Duration::from_secs(60);
@@ -34,11 +35,6 @@ pub struct HostSettings {
     pub gate: Arc<Mutex<AccessGate>>,
     pub provider: Arc<dyn DesktopProvider>,
     pub delegate: Arc<dyn HostDelegate>,
-}
-
-enum InputCommand {
-    Event(InputEvent),
-    Resize(u32, u32),
 }
 
 async fn send_message(
@@ -126,9 +122,9 @@ async fn authorize(
     Ok(false)
 }
 
-fn run_input(sink: Box<dyn InputSink>, commands: std_mpsc::Receiver<InputCommand>) {
+fn run_input(sink: Box<dyn InputSink>, commands: &InputQueue) {
     let mut sink = sink;
-    while let Ok(command) = commands.recv() {
+    while let Some(command) = commands.pop() {
         match command {
             InputCommand::Event(event) => {
                 let _ = sink.inject(event);
@@ -139,21 +135,42 @@ fn run_input(sink: Box<dyn InputSink>, commands: std_mpsc::Receiver<InputCommand
 }
 
 struct CaptureLinks {
-    frames: mpsc::Sender<HostMessage>,
+    frames: mpsc::Sender<Vec<HostMessage>>,
     stop: Arc<AtomicBool>,
     keyframe: Arc<AtomicBool>,
-    input_commands: std_mpsc::Receiver<InputCommand>,
-    input_sender: std_mpsc::Sender<InputCommand>,
+    input: Arc<InputQueue>,
     input_status: tokio::sync::oneshot::Sender<Result<(), DesktopError>>,
 }
 
-fn run_capture(provider: Arc<dyn DesktopProvider>, links: CaptureLinks) -> ByeReason {
+fn stream_messages(encoded: Encoded) -> Vec<HostMessage> {
+    let start = encoded
+        .resized
+        .map(|(width, height)| HostMessage::StreamStart {
+            codec: CODEC_VP9,
+            width,
+            height,
+        });
+    let packets = encoded
+        .packets
+        .into_iter()
+        .map(|packet| HostMessage::VideoFrame {
+            timestamp_ms: packet.timestamp_ms,
+            keyframe: packet.keyframe,
+            data: packet.data,
+        });
+    start.into_iter().chain(packets).collect()
+}
+
+fn run_capture(
+    provider: Arc<dyn DesktopProvider>,
+    links: CaptureLinks,
+    runtime: &tokio::runtime::Handle,
+) -> ByeReason {
     let CaptureLinks {
         frames,
         stop,
         keyframe,
-        input_commands,
-        input_sender,
+        input,
         input_status,
     } = links;
     let opened = match provider.open() {
@@ -167,81 +184,63 @@ fn run_capture(provider: Arc<dyn DesktopProvider>, links: CaptureLinks) -> ByeRe
     let input_thread = match opened.input {
         Ok(sink) => {
             let _ = input_status.send(Ok(()));
+            let commands = Arc::clone(&input);
             std::thread::Builder::new()
                 .name("stadesk-input".to_owned())
-                .spawn(move || run_input(sink, input_commands))
+                .spawn(move || run_input(sink, &commands))
                 .ok()
         }
         Err(error) => {
             let _ = input_status.send(Err(error));
+            input.close();
             None
         }
     };
     let started = Instant::now();
-    let mut encoder: Option<(Vp9Encoder, u32, u32)> = None;
+    let mut pipeline = Pipeline::new(started);
     let reason = loop {
         if stop.load(Ordering::Acquire) {
             break ByeReason::Normal;
         }
-        let frame = match source.next_frame(CAPTURE_POLL) {
-            Ok(Some(frame)) => frame,
+        let waiting = Instant::now();
+        let slot = runtime.block_on(async { timeout(CAPTURE_POLL, frames.reserve()).await });
+        pipeline.blocked_for(waiting.elapsed());
+        let slot = match slot {
+            Ok(Ok(slot)) => slot,
+            Ok(Err(_)) => break ByeReason::Normal,
+            Err(_) => continue,
+        };
+        let pause = pipeline.pause(Instant::now());
+        if !pause.is_zero() {
+            std::thread::sleep(pause.min(CAPTURE_POLL));
+            if pause > CAPTURE_POLL {
+                continue;
+            }
+        }
+        let frame = match source.next_frame(pipeline.poll_interval(CAPTURE_POLL)) {
+            Ok(frame) => frame,
+            Err(_) => break ByeReason::CaptureFailed,
+        };
+        let keyframe_wanted = keyframe.load(Ordering::Acquire);
+        let timestamp = started.elapsed().as_millis() as i64;
+        let encoded = match frame {
+            Some(frame) => pipeline.changed(frame, timestamp, keyframe_wanted),
+            None => pipeline.unchanged(timestamp, keyframe_wanted),
+        };
+        let encoded = match encoded {
+            Ok(Some(encoded)) => encoded,
             Ok(None) => continue,
             Err(_) => break ByeReason::CaptureFailed,
         };
-        let size_changed = encoder
-            .as_ref()
-            .is_none_or(|(_, width, height)| (*width, *height) != (frame.width, frame.height));
-        if size_changed {
-            let settings = EncoderSettings::new(
-                frame.width,
-                frame.height,
-                bitrate_for(frame.width, frame.height),
-            );
-            let Ok(created) = Vp9Encoder::new(settings) else {
-                break ByeReason::CaptureFailed;
-            };
-            encoder = Some((created, frame.width, frame.height));
-            let _ = input_sender.send(InputCommand::Resize(frame.width, frame.height));
-            let start = HostMessage::StreamStart {
-                codec: CODEC_VP9,
-                width: frame.width,
-                height: frame.height,
-            };
-            if frames.blocking_send(start).is_err() {
-                break ByeReason::Normal;
-            }
-            keyframe.store(true, Ordering::Release);
+        if encoded.packets.iter().any(|packet| packet.keyframe) {
+            keyframe.store(false, Ordering::Release);
         }
-        let Some((active, _, _)) = encoder.as_mut() else {
-            break ByeReason::CaptureFailed;
-        };
-        let Ok(image) =
-            I420Frame::from_bgra(frame.width, frame.height, &frame.bgra, frame.stride())
-        else {
-            break ByeReason::CaptureFailed;
-        };
-        let force_keyframe = keyframe.swap(false, Ordering::AcqRel);
-        let timestamp = started.elapsed().as_millis() as i64;
-        let Ok(packets) = active.encode(&image, timestamp, force_keyframe) else {
-            break ByeReason::CaptureFailed;
-        };
-        let mut delivered = true;
-        for packet in packets {
-            let message = HostMessage::VideoFrame {
-                timestamp_ms: packet.timestamp_ms,
-                keyframe: packet.keyframe,
-                data: packet.data,
-            };
-            if frames.blocking_send(message).is_err() {
-                delivered = false;
-                break;
-            }
+        if let Some((width, height)) = encoded.resized {
+            input.push(InputCommand::Resize(width, height));
         }
-        if !delivered {
-            break ByeReason::Normal;
-        }
+        slot.send(stream_messages(encoded));
     };
-    drop(input_sender);
+    input.close();
     drop(source);
     if let Some(thread) = input_thread {
         let _ = thread.join();
@@ -265,26 +264,28 @@ pub async fn serve(
     let (frame_sender, mut frame_receiver) = mpsc::channel(1);
     let stop = Arc::new(AtomicBool::new(false));
     let keyframe = Arc::new(AtomicBool::new(true));
-    let (input_sender, input_commands) = std_mpsc::channel();
+    let input = Arc::new(InputQueue::default());
     let (status_sender, status_receiver) = tokio::sync::oneshot::channel();
     let links = CaptureLinks {
         frames: frame_sender,
         stop: Arc::clone(&stop),
         keyframe: Arc::clone(&keyframe),
-        input_commands,
-        input_sender: input_sender.clone(),
+        input: Arc::clone(&input),
         input_status: status_sender,
     };
     let provider = Arc::clone(&settings.provider);
-    let capture = tokio::task::spawn_blocking(move || run_capture(provider, links));
+    let runtime = tokio::runtime::Handle::current();
+    let capture = tokio::task::spawn_blocking(move || run_capture(provider, links, &runtime));
     let input_status = status_receiver.await.unwrap_or(Err(DesktopError::Stopped(
         "the capture thread ended before opening the desktop".to_owned(),
     )));
     settings.delegate.session_started(peer_id, input_status);
 
     let outgoing = async {
-        while let Some(message) = frame_receiver.recv().await {
-            send_message(&mut sender, &message).await?;
+        while let Some(messages) = frame_receiver.recv().await {
+            for message in &messages {
+                send_message(&mut sender, message).await?;
+            }
         }
         Ok::<(), SessionError>(())
     };
@@ -292,7 +293,9 @@ pub async fn serve(
         loop {
             match receive_message(&mut receiver).await? {
                 Some(ControllerMessage::Input(event)) => {
-                    let _ = input_sender.send(InputCommand::Event(event));
+                    if !input.push(InputCommand::Event(event)) {
+                        return Err(SessionError::Protocol);
+                    }
                 }
                 Some(ControllerMessage::KeyframeRequest) => {
                     keyframe.store(true, Ordering::Release);
@@ -307,7 +310,7 @@ pub async fn serve(
         result = incoming => result,
     };
     stop.store(true, Ordering::Release);
-    drop(input_sender);
+    input.close();
     drop(frame_receiver);
     let capture_reason = capture.await.unwrap_or(ByeReason::CaptureFailed);
     let reason = match (&outcome, capture_reason) {

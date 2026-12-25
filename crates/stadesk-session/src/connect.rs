@@ -32,6 +32,15 @@ pub enum Path {
     Relay,
 }
 
+#[derive(Debug, Clone)]
+pub struct LinkMonitor(quinn::Connection);
+
+impl LinkMonitor {
+    pub fn received_datagrams(&self) -> u64 {
+        self.0.stats().udp_rx.datagrams
+    }
+}
+
 pub async fn connect(
     endpoint: &Endpoint,
     server: &ServerAddress,
@@ -39,7 +48,9 @@ pub async fn connect(
     target: StaDeskId,
     route: Route,
 ) -> Result<(SecureChannel, Path), SessionError> {
-    connect_with_pin(endpoint, server, identity, target, route, None).await
+    connect_with_pin(endpoint, server, identity, target, route, None)
+        .await
+        .map(|(channel, path, _)| (channel, path))
 }
 
 pub async fn connect_pinned(
@@ -49,6 +60,18 @@ pub async fn connect_pinned(
     pin: &PublicIdentity,
     route: Route,
 ) -> Result<(SecureChannel, Path), SessionError> {
+    connect_monitored(endpoint, server, identity, pin, route)
+        .await
+        .map(|(channel, path, _)| (channel, path))
+}
+
+pub async fn connect_monitored(
+    endpoint: &Endpoint,
+    server: &ServerAddress,
+    identity: &Identity,
+    pin: &PublicIdentity,
+    route: Route,
+) -> Result<(SecureChannel, Path, LinkMonitor), SessionError> {
     connect_with_pin(endpoint, server, identity, pin.id(), route, Some(pin)).await
 }
 
@@ -59,7 +82,7 @@ async fn connect_with_pin(
     target: StaDeskId,
     route: Route,
     pin: Option<&PublicIdentity>,
-) -> Result<(SecureChannel, Path), SessionError> {
+) -> Result<(SecureChannel, Path, LinkMonitor), SessionError> {
     let secure = |send, recv| async move {
         match pin {
             Some(public) => SecureChannel::initiate_pinned(send, recv, identity, public).await,
@@ -71,11 +94,11 @@ async fn connect_with_pin(
         && let Ok(direct) = connect_direct(endpoint, offer.host, offer.token, DIRECT_ATTEMPT).await
     {
         let channel = secure(direct.send, direct.recv).await?;
-        return Ok((channel, Path::Direct));
+        return Ok((channel, Path::Direct, LinkMonitor(direct.connection)));
     }
     let (send, recv) = join_relay(&server_connection, offer.token, RelayRole::Controller).await?;
     let channel = secure(send, recv).await?;
-    Ok((channel, Path::Relay))
+    Ok((channel, Path::Relay, LinkMonitor(server_connection)))
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]

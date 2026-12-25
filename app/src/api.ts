@@ -72,6 +72,7 @@ export const api = {
     invoke<void>("attach_stream", { sessionId, channel }),
   sendInput: (sessionId: number, events: InputMessage[]) => invoke<void>("send_input", { sessionId, events }),
   requestKeyframe: (sessionId: number) => invoke<void>("request_keyframe", { sessionId }),
+  streamConsumed: (sessionId: number, packets: number) => invoke<void>("stream_consumed", { sessionId, packets }),
   disconnect: (sessionId: number) => invoke<void>("disconnect", { sessionId }),
   update: () => invoke<UpdateInfo | null>("get_update"),
   installUpdate: () => invoke<void>("install_update"),
@@ -80,6 +81,7 @@ export const api = {
 export type AccessRequestEvent = { requestId: number; peerId: string };
 export type HostSessionEvent = { peerId: string; active: boolean; inputError: string | null; reason: string | null };
 export type ViewerEndedEvent = { sessionId: number; reason: string };
+export type ViewerLinkEvent = { sessionId: number; stalled: boolean };
 
 export const events = {
   hostStatus: (handler: (status: HostStatus) => void): Promise<UnlistenFn> =>
@@ -95,6 +97,8 @@ export const events = {
     listen<string>("connect-pending", (event) => handler(event.payload)),
   updateAvailable: (handler: (update: UpdateInfo) => void): Promise<UnlistenFn> =>
     listen<UpdateInfo>("update-available", (event) => handler(event.payload)),
+  viewerLink: (handler: (link: ViewerLinkEvent) => void): Promise<UnlistenFn> =>
+    listen<ViewerLinkEvent>("viewer-link", (event) => handler(event.payload)),
   viewerEnded: (handler: (ended: ViewerEndedEvent) => void): Promise<UnlistenFn> =>
     listen<ViewerEndedEvent>("viewer-ended", (event) => handler(event.payload)),
 };

@@ -319,6 +319,19 @@ button:disabled {
   font-weight: 500;
 }
 
+.banner.notice {
+  background: #b42318;
+  color: #ffffff;
+}
+
+.banner.notice span {
+  flex: 1;
+}
+
+.banner.notice .pill {
+  color: #ffffff;
+}
+
 .home {
   flex: 1;
   display: flex;
@@ -732,8 +745,18 @@ button.row:active {
   inset: 0;
   display: grid;
   place-items: center;
-  color: #c0c0c0;
+  color: #f2f2f2;
   pointer-events: none;
+}
+
+.viewer-status p {
+  max-width: 520px;
+  margin: 24px;
+  padding: 14px 20px;
+  border-radius: 20px;
+  background: rgba(18, 18, 18, 0.82);
+  text-align: center;
+  line-height: 1.5;
 }
 
 .chevron {

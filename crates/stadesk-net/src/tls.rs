@@ -26,6 +26,8 @@ const FINGERPRINT_CHARS: usize = (SERVER_FINGERPRINT_LEN * 8).div_ceil(5);
 const FINGERPRINT_GROUP: usize = 4;
 const KEEP_ALIVE: Duration = Duration::from_secs(5);
 const IDLE_TIMEOUT: Duration = Duration::from_secs(30);
+const SEND_WINDOW: u64 = 256 * 1024;
+const STREAM_RECEIVE_WINDOW: u32 = 512 * 1024;
 
 #[derive(Clone, Copy, PartialEq, Eq, Hash)]
 pub struct ServerFingerprint([u8; SERVER_FINGERPRINT_LEN]);
@@ -162,6 +164,8 @@ fn provider() -> Arc<CryptoProvider> {
 
 fn transport() -> Arc<TransportConfig> {
     let mut transport = TransportConfig::default();
+    transport.send_window(SEND_WINDOW);
+    transport.stream_receive_window(quinn::VarInt::from_u32(STREAM_RECEIVE_WINDOW));
     transport.keep_alive_interval(Some(KEEP_ALIVE));
     transport.max_idle_timeout(Some(
         IdleTimeout::try_from(IDLE_TIMEOUT).expect("30 seconds is a valid QUIC idle timeout"),

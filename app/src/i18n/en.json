@@ -100,5 +100,14 @@
   "updateInstall": "Update and restart",
   "updateInstalling": "Updating…",
   "error.updateFailed": "The update could not be installed: {detail}",
-  "error.noUpdate": "There is no update to install."
+  "error.noUpdate": "There is no update to install.",
+  "videoSlow": "Connected, but no picture has arrived yet. Asking for it again. If this continues, check that the other device's screen is on and unlocked.",
+  "videoUndecodable": "This device cannot decode the incoming picture. Trying again…",
+  "linkStalled": "The remote device is not responding. Waiting for the connection; control is paused.",
+  "endedCaptureFailed": "The remote device could not share its screen. Check that screen recording is allowed there and the screen is not locked.",
+  "endedHostStopped": "The remote device ended the session.",
+  "endedProtocol": "The session was stopped because of unexpected data. Use the current StaDesk version on both devices.",
+  "endedNetwork": "The connection to the remote device was lost.",
+  "captureFailedHere": "This device's screen could not be shared. Check the screen recording permission and that the screen is not locked.",
+  "dismiss": "Dismiss"
 }

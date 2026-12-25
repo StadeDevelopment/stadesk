@@ -25,6 +25,7 @@ const PASSWORD: &str = "synthetic lab password";
 const ONLINE_TIMEOUT: Duration = Duration::from_secs(15);
 const FIRST_RETRY: Duration = Duration::from_secs(1);
 const LAST_RETRY: Duration = Duration::from_secs(8);
+const STALL_MS: f64 = 500.0;
 const MOVE_INTERVAL: Duration = Duration::from_millis(16);
 
 #[cfg(feature = "unbounded-delivery")]
@@ -64,6 +65,7 @@ struct Observed {
     video_bytes: u64,
     latency_ms: Vec<f64>,
     longest_gap_ms: f64,
+    stalls: Vec<(f64, f64)>,
     sizes: Vec<(u32, u32)>,
 }
 
@@ -209,7 +211,7 @@ pub async fn run(options: &Options) -> Result<Value, Box<dyn Error + Send + Sync
             _ = ticker.tick() => {
                 if options.scene == Scene::Mouse {
                     let step = moves.len() as u32 + 1;
-                    let position = (step % (width - 32), step / (width - 32) + 80 + step * 3 % (height - 200));
+                    let position = (step % (width - 32), step / (width - 32) % (height - 200) + 80);
                     if viewer.send_input(InputEvent::PointerMove { x: position.0, y: position.1 }).is_err() {
                         break;
                     }
@@ -274,6 +276,10 @@ pub async fn run(options: &Options) -> Result<Value, Box<dyn Error + Send + Sync
                     if let Some(last) = last_decoded_at.replace(shown) {
                         let gap = shown.duration_since(last).as_secs_f64() * 1000.0;
                         seen.longest_gap_ms = seen.longest_gap_ms.max(gap);
+                        if gap > STALL_MS {
+                            let at = shown.duration_since(started).as_secs_f64();
+                            seen.stalls.push((at.round(), gap.round()));
+                        }
                     }
                     match read_stamp(image.y(), image.width() as usize) {
                         Some(stamp) if stamp.sequence == last_sequence => seen.refreshed += 1,
@@ -340,6 +346,8 @@ pub async fn run(options: &Options) -> Result<Value, Box<dyn Error + Send + Sync
         "fps": f64::from(seen.decoded) / elapsed,
         "latency_ms_p50": percentile(&seen.latency_ms, 0.5),
         "latency_ms_p95": percentile(&seen.latency_ms, 0.95),
+        "stalls_at_seconds_and_ms": seen.stalls,
+        "input_matched": input_ms.len(),
         "longest_gap_ms": seen.longest_gap_ms,
         "input_ms_p50": percentile(&input_ms, 0.5),
         "input_ms_p95": percentile(&input_ms, 0.95),

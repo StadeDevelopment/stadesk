@@ -8,9 +8,9 @@ use stadesk_codec::{EncoderSettings, I420Frame, Vp9Encoder};
 use stadesk_desktop::InputEvent;
 use stadesk_session::{DesktopProvider, bitrate_for};
 
-use crate::meter::{percentile, usage};
 use crate::options::Options;
-use crate::scene::SyntheticDesktop;
+use stadesk_lab::meter::{percentile, usage};
+use stadesk_lab::scene::SyntheticDesktop;
 
 pub fn run(options: &Options) -> Result<Value, Box<dyn Error + Send + Sync>> {
     let desktop = SyntheticDesktop {
@@ -18,6 +18,7 @@ pub fn run(options: &Options) -> Result<Value, Box<dyn Error + Send + Sync>> {
         width: options.width,
         height: options.height,
         epoch: Instant::now(),
+        epoch_ms: 0,
         injected: Arc::default(),
     };
     let opened = desktop.open()?;

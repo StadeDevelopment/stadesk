@@ -16,10 +16,10 @@ use stadesk_session::{
     ViewerSession, connect_pinned,
 };
 
-use crate::link::{self, Conditions};
-use crate::meter::{percentile, usage};
 use crate::options::{Options, ViewerModel};
-use crate::scene::{Injected, Scene, SyntheticDesktop, read_stamp};
+use stadesk_lab::link::{self, Conditions};
+use stadesk_lab::meter::{percentile, usage};
+use stadesk_lab::scene::{Injected, Scene, SyntheticDesktop, read_stamp};
 
 const PASSWORD: &str = "synthetic lab password";
 const ONLINE_TIMEOUT: Duration = Duration::from_secs(15);
@@ -137,6 +137,7 @@ pub async fn run(options: &Options) -> Result<Value, Box<dyn Error + Send + Sync
                 width: options.width,
                 height: options.height,
                 epoch,
+                epoch_ms: 0,
                 injected: Arc::clone(&injected),
             }),
             delegate: Arc::new(Unattended),

@@ -6,6 +6,8 @@ mod error;
 mod host;
 #[cfg(any(windows, target_os = "linux", test))]
 mod identity_protection;
+#[cfg(feature = "lab")]
+mod lab;
 mod state;
 mod update;
 mod viewer;
@@ -35,9 +37,15 @@ fn main() {
         .plugin(tauri_plugin_updater::Builder::new().build())
         .manage(update::UpdateState::default())
         .setup(move |app| {
-            let store = Store::new(app.path().app_data_dir()?)?;
+            #[cfg(not(feature = "lab"))]
+            let (store, identity) = {
+                let store = Store::new(app.path().app_data_dir()?)?;
+                let identity = store.load_or_create_identity()?;
+                (store, identity)
+            };
+            #[cfg(feature = "lab")]
+            let (store, identity) = lab::open_store()?;
             let config = store.load_config()?;
-            let identity = store.load_or_create_identity()?;
             let viewer_pins = store.load_viewer_pins(&identity)?;
             let mut gate = AccessGate::new(config.methods.into())?;
             config.apply_to(&mut gate);
@@ -50,7 +58,10 @@ fn main() {
                 viewer_pins,
             ));
             tauri::async_runtime::spawn(host::restart(app.handle().clone()));
+            #[cfg(not(feature = "lab"))]
             tauri::async_runtime::spawn(update::watch(app.handle().clone()));
+            #[cfg(feature = "lab")]
+            lab::watch(app.handle())?;
             Ok(())
         })
         .on_window_event(|window, event| {
@@ -79,6 +90,8 @@ fn main() {
             viewer::send_input,
             viewer::request_keyframe,
             viewer::disconnect,
+            #[cfg(feature = "lab")]
+            lab::lab_report,
         ])
         .run(tauri::generate_context!())
         .expect("StaDesk could not start");

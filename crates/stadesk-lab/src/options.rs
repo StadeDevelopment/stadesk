@@ -3,7 +3,7 @@ use std::time::Duration;
 
 use stadesk_session::Route;
 
-use crate::scene::Scene;
+use stadesk_lab::scene::Scene;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ViewerModel {
@@ -27,6 +27,8 @@ pub struct Options {
     pub threads: Option<u32>,
     pub repeat: u32,
     pub record: Option<PathBuf>,
+    pub app: Option<PathBuf>,
+    pub work: Option<PathBuf>,
 }
 
 impl Options {
@@ -45,6 +47,8 @@ impl Options {
             threads: None,
             repeat: 1,
             record: None,
+            app: None,
+            work: None,
         };
         while let Some(flag) = arguments.next() {
             let value = arguments
@@ -83,6 +87,8 @@ impl Options {
                 "--decoder-delay-ms" => options.decoder_delay = Duration::from_millis(number()?),
                 "--threads" => options.threads = Some(number()? as u32),
                 "--repeat" => options.repeat = number()? as u32,
+                "--app" => options.app = Some(PathBuf::from(value)),
+                "--work" => options.work = Some(PathBuf::from(value)),
                 "--record" => options.record = Some(PathBuf::from(value)),
                 _ => return Err(format!("unknown option {flag}")),
             }

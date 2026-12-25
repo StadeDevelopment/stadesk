@@ -23,6 +23,13 @@ pub enum Scene {
     Resize,
 }
 
+pub fn unix_ms() -> u64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|elapsed| elapsed.as_millis() as u64)
+        .unwrap_or_default()
+}
+
 impl Scene {
     pub fn parse(name: &str) -> Option<Self> {
         Some(match name {
@@ -45,6 +52,7 @@ pub struct Stamp {
 #[derive(Default)]
 pub struct Injected {
     pub events: AtomicU64,
+    pub first_ms: AtomicU64,
     pub arrivals: Mutex<Vec<(u32, u32, Instant)>>,
     pointer: Mutex<(u32, u32)>,
 }
@@ -54,6 +62,7 @@ pub struct SyntheticDesktop {
     pub width: u32,
     pub height: u32,
     pub epoch: Instant,
+    pub epoch_ms: u32,
     pub injected: Arc<Injected>,
 }
 
@@ -63,6 +72,7 @@ struct SyntheticFrames {
     width: usize,
     height: usize,
     epoch: Instant,
+    epoch_ms: u32,
     started: Instant,
     sequence: u32,
     pointer: (u32, u32),
@@ -224,7 +234,9 @@ impl SyntheticFrames {
             self.width,
             Stamp {
                 sequence: self.sequence,
-                captured_ms: self.epoch.elapsed().as_millis() as u32,
+                captured_ms: self
+                    .epoch_ms
+                    .wrapping_add(self.epoch.elapsed().as_millis() as u32),
             },
         );
         let mut bgra = self.canvas.clone();
@@ -271,7 +283,9 @@ struct SyntheticInput(Arc<Injected>);
 
 impl InputSink for SyntheticInput {
     fn inject(&mut self, event: InputEvent) -> Result<(), DesktopError> {
-        self.0.events.fetch_add(1, Ordering::Relaxed);
+        if self.0.events.fetch_add(1, Ordering::Relaxed) == 0 {
+            self.0.first_ms.store(unix_ms(), Ordering::Relaxed);
+        }
         if let InputEvent::PointerMove { x, y } = event {
             *self
                 .0
@@ -299,6 +313,7 @@ impl SyntheticDesktop {
             width,
             height,
             epoch: self.epoch,
+            epoch_ms: self.epoch_ms,
             started: Instant::now(),
             sequence: 0,
             pointer: (0, 0),
@@ -329,6 +344,7 @@ mod tests {
             width: 1280,
             height: 720,
             epoch: Instant::now(),
+            epoch_ms: 0,
             injected: Arc::default(),
         };
         let mut frames = desktop.frames();
@@ -353,6 +369,7 @@ mod tests {
             width: 640,
             height: 360,
             epoch: Instant::now(),
+            epoch_ms: 0,
             injected: Arc::default(),
         };
         let mut frames = desktop.frames();

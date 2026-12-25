@@ -5,11 +5,13 @@ use std::time::Duration;
 
 use serde::Serialize;
 use stadesk_core::{PublicIdentity, StaDeskId};
-use stadesk_desktop::{CaptureOptions, DesktopError};
+#[cfg(not(feature = "lab"))]
+use stadesk_desktop::CaptureOptions;
+use stadesk_desktop::DesktopError;
 use stadesk_net::bind_host_endpoint;
-use stadesk_session::{
-    Approval, ByeReason, HostDelegate, HostService, HostSettings, HostStatus, ScreenProvider,
-};
+#[cfg(not(feature = "lab"))]
+use stadesk_session::ScreenProvider;
+use stadesk_session::{Approval, ByeReason, HostDelegate, HostService, HostSettings, HostStatus};
 use tauri::{AppHandle, Emitter, Manager};
 use tokio::sync::oneshot;
 
@@ -183,10 +185,13 @@ async fn restart_host(app: AppHandle) {
     };
     let settings = HostSettings {
         gate: Arc::clone(&state.gate),
+        #[cfg(not(feature = "lab"))]
         provider: Arc::new(ScreenProvider {
             display: None,
             options: CaptureOptions::default(),
         }),
+        #[cfg(feature = "lab")]
+        provider: crate::lab::desktop(),
         delegate: Arc::new(AppDelegate { app: app.clone() }),
     };
     let service = HostService::start(

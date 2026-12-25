@@ -4432,6 +4432,7 @@ dependencies = [
  "stade-core",
  "stadesk-core",
  "stadesk-desktop",
+ "stadesk-lab",
  "stadesk-net",
  "stadesk-session",
  "subtle",

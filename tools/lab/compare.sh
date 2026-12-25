@@ -35,11 +35,14 @@ for scenario in "${scenarios[@]}"; do
   wait "$second" || true
 done
 
-for scenario in "${scenarios[@]}"; do
+{
+  printf 'scenario\tside\tresult\tpath\tfirst\tfps\tp50\tp95\tinput95\tgap\tkbps\tcpu\tmem\tkeys\treq\n'
+  for scenario in "${scenarios[@]}"; do
   name="${scenario%%|*}"
   for side in before after; do
     jq -r --arg name "$name" --arg side "$side" \
       '[$name, $side, .result, .path, .first_decoded_ms, .fps, .latency_ms_p50, .latency_ms_p95, .input_ms_p95, .longest_gap_ms, .video_kbps, .cpu_percent_of_one_core, .peak_memory_mb, .keyframes, .keyframe_requests]
        | map(if type == "number" then (. * 10 | round / 10) else . // "-" end) | @tsv' "$output/$name.$side.json"
   done
-done | column -t -s $'\t' -N "" 2>/dev/null || true
+  done
+} | column -t -s $'\t'

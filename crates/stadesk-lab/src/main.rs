@@ -1,4 +1,5 @@
 mod app;
+mod capture;
 mod host;
 mod options;
 mod session;
@@ -7,7 +8,7 @@ use std::process::ExitCode;
 
 use options::Options;
 
-const USAGE: &str = "usage: stadesk-lab <session|host|app> [--scene static|mouse|typing|motion|resize] \
+const USAGE: &str = "usage: stadesk-lab <session|host|app|capture> [--scene static|mouse|typing|motion|resize] \
 [--size WxH] [--seconds N] [--route direct|relay] [--delay-ms N] [--bandwidth-kbps N] \
 [--viewer ready|legacy|late] [--decoder-delay-ms N] [--threads N] [--repeat N] [--record FILE] [--app BINARY] [--work DIR]";
 
@@ -26,6 +27,7 @@ async fn main() -> ExitCode {
             "session" => session::run(&options).await,
             "host" => host::run(&options),
             "app" => app::run(&options).await,
+            "capture" => capture::run(&options),
             _ => {
                 eprintln!("{USAGE}");
                 return ExitCode::from(2);

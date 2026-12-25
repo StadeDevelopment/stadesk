@@ -1,0 +1,83 @@
+name: Windows lab
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  build:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - name: Fetch and verify Stade Core
+        run: .github/scripts/fetch-stade-core.sh
+      - uses: dtolnay/rust-toolchain@master
+        with:
+          toolchain: 1.98.1
+          targets: x86_64-pc-windows-gnu
+      - uses: Swatinem/rust-cache@v2
+      - name: Install cross tools
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends mingw-w64 nasm clang libclang-dev jq
+      - name: Build the lab and the unit tests
+        run: |
+          set -euo pipefail
+          mkdir -p dist/tests
+          tools/windows/cargo.sh build --release -p stadesk-lab
+          cp target/x86_64-pc-windows-gnu/release/stadesk-lab.exe dist/
+          tools/windows/cargo.sh test --release --no-run --message-format=json \
+            -p stadesk-codec -p stadesk-desktop -p stadesk-session \
+            | jq -r 'select(.executable != null and .profile.test) | .executable' \
+            | while read -r binary; do cp "$binary" dist/tests/; done
+          ls -la dist dist/tests
+      - uses: actions/upload-artifact@v4
+        with:
+          name: windows-lab
+          path: dist
+          if-no-files-found: error
+
+  run:
+    needs: build
+    runs-on: windows-latest
+    timeout-minutes: 20
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: windows-lab
+          path: lab
+      - name: Unit tests
+        run: |
+          set -euo pipefail
+          for binary in lab/tests/*.exe; do "$binary"; done
+      - name: Host cost
+        run: |
+          set -euo pipefail
+          mkdir -p evidence
+          for scene in static mouse typing motion; do
+            lab/stadesk-lab.exe host --scene "$scene" --seconds 8 | tee "evidence/host-$scene.json"
+          done
+      - name: Sessions
+        run: |
+          set -euo pipefail
+          lab/stadesk-lab.exe session --scene static --seconds 2 --repeat 20 | tee evidence/connections.json
+          lab/stadesk-lab.exe session --scene mouse --seconds 15 | tee evidence/mouse.json
+          lab/stadesk-lab.exe session --scene motion --seconds 15 | tee evidence/motion.json
+          lab/stadesk-lab.exe session --scene static --viewer late --decoder-delay-ms 150 --seconds 6 | tee evidence/late.json
+      - name: Capture of the empty runner desktop
+        run: |
+          set -euo pipefail
+          lab/stadesk-lab.exe capture --seconds 10 | tee evidence/capture.json
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: windows-lab-evidence
+          path: evidence

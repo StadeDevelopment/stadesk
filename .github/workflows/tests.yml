@@ -43,6 +43,7 @@ jobs:
         run: |
           npm ci
           npx tsc --noEmit -p .
+          node --test tests/video.mjs
           npm run build
       - name: Check the macOS Keychain signing configuration
         run: python3 .github/scripts/check_macos_keychain_signing.py config .

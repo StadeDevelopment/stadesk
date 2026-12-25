@@ -241,7 +241,11 @@ impl SyntheticFrames {
         );
         let mut bgra = self.canvas.clone();
         if self.scene == Scene::Mouse {
-            let (left, top) = (self.pointer.0 as usize, self.pointer.1 as usize);
+            let (left, top) = if self.pointer == (0, 0) {
+                (self.width / 2, self.height / 2)
+            } else {
+                (self.pointer.0 as usize, self.pointer.1 as usize)
+            };
             for y in top..(top + CURSOR).min(self.height) {
                 for x in left..(left + CURSOR - (y - top)).min(self.width) {
                     paint(&mut bgra, self.width, x, y, [0, 0, 0]);

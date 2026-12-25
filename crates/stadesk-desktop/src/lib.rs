@@ -9,6 +9,8 @@ mod linux;
 mod macos;
 #[cfg(target_os = "macos")]
 mod macos_input;
+#[cfg(any(windows, test))]
+mod pacing;
 #[cfg(any(windows, target_os = "linux", test))]
 mod pointer;
 #[cfg(any(windows, test))]

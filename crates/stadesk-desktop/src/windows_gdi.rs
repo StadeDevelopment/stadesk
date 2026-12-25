@@ -13,6 +13,7 @@ use windows::Win32::UI::WindowsAndMessaging::{
 
 use crate::error::DesktopError;
 use crate::frame::{BGRA_BYTES, CaptureOptions, CapturedFrame};
+use crate::pacing::GrabPacing;
 use crate::windows::DpiAwareness;
 
 struct ScreenDc(HDC);
@@ -47,7 +48,7 @@ pub(crate) struct GdiCapturer {
     options: CaptureOptions,
     surface: Surface,
     last_frame: Option<Vec<u8>>,
-    last_grab: Option<Instant>,
+    pacing: GrabPacing,
 }
 
 unsafe impl Send for GdiCapturer {}
@@ -112,7 +113,7 @@ impl GdiCapturer {
                 bits,
             },
             last_frame: None,
-            last_grab: None,
+            pacing: GrabPacing::new(options.max_frame_rate),
         })
     }
 
@@ -185,22 +186,19 @@ impl GdiCapturer {
         timeout: Duration,
     ) -> Result<Option<CapturedFrame>, DesktopError> {
         let deadline = Instant::now() + timeout;
-        let interval = Duration::from_secs(1) / self.options.max_frame_rate;
         loop {
             let now = Instant::now();
-            if let Some(last) = self.last_grab {
-                let earliest = last + interval;
-                if earliest > now {
-                    if earliest >= deadline {
-                        std::thread::sleep(deadline.saturating_duration_since(now));
-                        return Ok(None);
-                    }
-                    std::thread::sleep(earliest - now);
-                }
+            let wait = self.pacing.wait(now);
+            if now + wait >= deadline && !wait.is_zero() {
+                std::thread::sleep(deadline.saturating_duration_since(now));
+                return Ok(None);
             }
-            self.last_grab = Some(Instant::now());
+            std::thread::sleep(wait);
+            let begun = Instant::now();
             let bgra = self.grab()?;
-            if self.last_frame.as_deref() != Some(bgra.as_slice()) {
+            let changed = self.last_frame.as_deref() != Some(bgra.as_slice());
+            self.pacing.grabbed(begun, Instant::now(), changed);
+            if changed {
                 self.last_frame = Some(bgra.clone());
                 return Ok(Some(CapturedFrame {
                     width: self.width,

@@ -33,6 +33,8 @@ use crate::windows_gdi::GdiCapturer;
 use crate::windows_input::WindowsInput;
 
 const RETRY_PAUSE: Duration = Duration::from_millis(100);
+const FIRST_FRAME_PATIENCE: Duration = Duration::from_millis(500);
+const GEOMETRY_INTERVAL: Duration = Duration::from_secs(1);
 const ADAPTER_SHIFT: u32 = 8;
 const OUTPUT_MASK: u32 = 0xff;
 
@@ -148,6 +150,24 @@ pub struct ScreenCapturer {
     backend: Backend,
     display: DisplayInfo,
     desktop: RECT,
+    options: CaptureOptions,
+    geometry_checked: Instant,
+}
+
+fn locate(display_id: u32) -> Result<(IDXGIAdapter1, IDXGIOutput, DXGI_OUTPUT_DESC), DesktopError> {
+    let adapter = adapters()?
+        .into_iter()
+        .nth((display_id >> ADAPTER_SHIFT) as usize)
+        .ok_or(DesktopError::DisplayNotFound(display_id))?;
+    let output = outputs(&adapter)?
+        .into_iter()
+        .nth((display_id & OUTPUT_MASK) as usize)
+        .ok_or(DesktopError::DisplayNotFound(display_id))?;
+    let description = unsafe { output.GetDesc() }.map_err(failed("IDXGIOutput::GetDesc"))?;
+    if !description.AttachedToDesktop.as_bool() {
+        return Err(DesktopError::DisplayNotFound(display_id));
+    }
+    Ok((adapter, output, description))
 }
 
 enum Backend {
@@ -159,20 +179,7 @@ impl ScreenCapturer {
     pub fn start(display_id: u32, options: CaptureOptions) -> Result<Self, DesktopError> {
         options.validate()?;
         let _dpi = DpiAwareness::per_monitor();
-        let adapter_index = (display_id >> ADAPTER_SHIFT) as usize;
-        let output_index = (display_id & OUTPUT_MASK) as usize;
-        let adapter = adapters()?
-            .into_iter()
-            .nth(adapter_index)
-            .ok_or(DesktopError::DisplayNotFound(display_id))?;
-        let output = outputs(&adapter)?
-            .into_iter()
-            .nth(output_index)
-            .ok_or(DesktopError::DisplayNotFound(display_id))?;
-        let description = unsafe { output.GetDesc() }.map_err(failed("IDXGIOutput::GetDesc"))?;
-        if !description.AttachedToDesktop.as_bool() {
-            return Err(DesktopError::DisplayNotFound(display_id));
-        }
+        let (adapter, output, description) = locate(display_id)?;
         let display = describe(display_id, &description);
         let desktop = description.DesktopCoordinates;
         let backend = match Duplication::start(&adapter, &output, options) {
@@ -183,7 +190,31 @@ impl ScreenCapturer {
             backend,
             display,
             desktop,
+            options,
+            geometry_checked: Instant::now(),
         })
+    }
+
+    fn follow_geometry(&mut self) -> Result<(), DesktopError> {
+        if !matches!(self.backend, Backend::Gdi(_))
+            || self.geometry_checked.elapsed() < GEOMETRY_INTERVAL
+        {
+            return Ok(());
+        }
+        self.geometry_checked = Instant::now();
+        let _dpi = DpiAwareness::per_monitor();
+        let Ok((_, _, description)) = locate(self.display.id) else {
+            return Ok(());
+        };
+        if description.DesktopCoordinates != self.desktop {
+            self.backend = Backend::Gdi(GdiCapturer::start(
+                description.DesktopCoordinates,
+                self.options,
+            )?);
+            self.desktop = description.DesktopCoordinates;
+            self.display = describe(self.display.id, &description);
+        }
+        Ok(())
     }
 
     pub fn display(&self) -> DisplayInfo {
@@ -206,12 +237,15 @@ impl ScreenCapturer {
     }
 
     pub fn next_frame(&mut self, timeout: Duration) -> Result<Option<CapturedFrame>, DesktopError> {
+        self.follow_geometry()?;
         match &mut self.backend {
             Backend::Gdi(gdi) => gdi.next_frame(timeout),
             Backend::Duplication(duplication) => match duplication.next_frame(timeout) {
+                Ok(None) => Ok(duplication.seed_still_desktop(self.desktop)),
                 Ok(frame) => Ok(frame),
                 Err(error) => match GdiCapturer::start(self.desktop, duplication.options) {
                     Ok(gdi) => {
+                        self.geometry_checked = Instant::now();
                         self.backend = Backend::Gdi(gdi);
                         self.next_frame(timeout)
                     }
@@ -232,6 +266,7 @@ struct Duplication {
     pointer: Pointer,
     clean_frame: Option<CapturedFrame>,
     last_delivery: Option<Instant>,
+    seed_at: Option<Instant>,
 }
 
 impl Duplication {
@@ -281,6 +316,7 @@ impl Duplication {
             },
             clean_frame: None,
             last_delivery: None,
+            seed_at: Some(Instant::now() + FIRST_FRAME_PATIENCE),
         };
         capturer.ensure_duplication()?;
         if capturer.duplication.is_none() {
@@ -311,6 +347,23 @@ impl Duplication {
             }
             Err(error) => Err(failed("DuplicateOutput")(error)),
         }
+    }
+
+    fn seed_still_desktop(&mut self, desktop: RECT) -> Option<CapturedFrame> {
+        if self.clean_frame.is_some() || self.duplication.is_none() {
+            return None;
+        }
+        self.seed_at.filter(|at| Instant::now() >= *at)?;
+        self.seed_at = None;
+        let options = CaptureOptions {
+            show_cursor: false,
+            ..self.options
+        };
+        let frame = GdiCapturer::start(desktop, options)
+            .and_then(|mut gdi| gdi.next_frame(FIRST_FRAME_PATIENCE))
+            .ok()??;
+        self.clean_frame = Some(frame);
+        self.compose()
     }
 
     fn reset(&mut self) {

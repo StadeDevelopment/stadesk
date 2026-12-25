@@ -10,7 +10,8 @@ const RECOVERY_DELAY: Duration = Duration::from_secs(2);
 const MIN_BITRATE_KBPS: u32 = 250;
 const CONGESTED_SHARE: f64 = 0.25;
 const CLEAR_SHARE: f64 = 0.05;
-const MAX_PAUSE: Duration = Duration::from_millis(500);
+const MAX_PAUSE: Duration = Duration::from_millis(250);
+const WORK_PER_REST: u32 = 4;
 const KEYFRAME_SPACING: Duration = Duration::from_millis(500);
 const CONGESTED_KEYFRAME_SPACING: Duration = Duration::from_secs(3);
 const REFINEMENTS: u32 = 30;
@@ -86,6 +87,10 @@ impl RateControl {
         self.bitrate = next;
         Some(next)
     }
+}
+
+fn rest_after(work: Duration) -> Duration {
+    (work / WORK_PER_REST).min(MAX_PAUSE)
 }
 
 struct Active {
@@ -268,7 +273,7 @@ impl Pipeline {
             self.startup_keyframes += usize::from(startup);
         }
         self.last_encoded = Some(finished);
-        self.resume_at = Some(finished + finished.duration_since(begun).min(MAX_PAUSE));
+        self.resume_at = Some(finished + rest_after(finished.duration_since(begun)));
         Ok(Encoded { resized, packets })
     }
 }
@@ -352,6 +357,15 @@ mod tests {
         assert!(pipeline.declines_keyframe(start + KEYFRAME_SPACING));
         assert!(!pipeline.declines_keyframe(start + CONGESTED_KEYFRAME_SPACING));
         assert!(pipeline.may_force_keyframe(start + CONGESTED_KEYFRAME_SPACING));
+    }
+
+    #[test]
+    fn a_slow_computer_rests_without_halving_the_frame_rate() {
+        let work = Duration::from_millis(45);
+        let cycle = work + rest_after(work);
+        assert!(cycle <= Duration::from_millis(57));
+        assert!(rest_after(work) >= Duration::from_millis(10));
+        assert_eq!(rest_after(Duration::from_secs(5)), MAX_PAUSE);
     }
 
     #[test]

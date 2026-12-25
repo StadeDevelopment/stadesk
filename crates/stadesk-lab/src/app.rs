@@ -108,6 +108,7 @@ fn cpu_percent(process: &[Value]) -> Option<f64> {
 
 pub async fn run(options: &Options) -> Outcome<Value> {
     let binary = options.app.as_ref().ok_or("--app is required")?;
+    let host_binary = options.host_app.as_ref().unwrap_or(binary);
     let work = options.work.as_ref().ok_or("--work is required")?;
     if work.exists() {
         std::fs::remove_dir_all(work)?;
@@ -123,7 +124,7 @@ pub async fn run(options: &Options) -> Outcome<Value> {
         hex(host.identity.public().encode()),
     )?;
 
-    let host_process = launch(binary, &host, options, None)?;
+    let host_process = launch(host_binary, &host, options, None)?;
     let waiting = Instant::now();
     while lines(&host, "online").is_empty() {
         if waiting.elapsed() > START_TIMEOUT {

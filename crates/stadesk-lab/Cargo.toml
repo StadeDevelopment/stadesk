@@ -9,12 +9,12 @@ publish.workspace = true
 unbounded-delivery = []
 
 [dependencies]
-stadesk-codec = { version = "27.0.1", path = "../stadesk-codec" }
-stadesk-core = { version = "27.0.1", path = "../stadesk-core" }
-stadesk-desktop = { version = "27.0.1", path = "../stadesk-desktop" }
-stadesk-net = { version = "27.0.1", path = "../stadesk-net" }
-stadesk-server = { version = "27.0.1", path = "../stadesk-server" }
-stadesk-session = { version = "27.0.1", path = "../stadesk-session" }
+stadesk-codec = { version = "27.0.2", path = "../stadesk-codec" }
+stadesk-core = { version = "27.0.2", path = "../stadesk-core" }
+stadesk-desktop = { version = "27.0.2", path = "../stadesk-desktop" }
+stadesk-net = { version = "27.0.2", path = "../stadesk-net" }
+stadesk-server = { version = "27.0.2", path = "../stadesk-server" }
+stadesk-session = { version = "27.0.2", path = "../stadesk-session" }
 serde_json = "1"
 tokio = { version = "1.54.1", features = ["rt-multi-thread", "macros", "net", "sync", "time"] }
 

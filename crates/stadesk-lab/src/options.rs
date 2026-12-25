@@ -28,6 +28,7 @@ pub struct Options {
     pub repeat: u32,
     pub record: Option<PathBuf>,
     pub app: Option<PathBuf>,
+    pub host_app: Option<PathBuf>,
     pub work: Option<PathBuf>,
 }
 
@@ -48,6 +49,7 @@ impl Options {
             repeat: 1,
             record: None,
             app: None,
+            host_app: None,
             work: None,
         };
         while let Some(flag) = arguments.next() {
@@ -88,6 +90,7 @@ impl Options {
                 "--threads" => options.threads = Some(number()? as u32),
                 "--repeat" => options.repeat = number()? as u32,
                 "--app" => options.app = Some(PathBuf::from(value)),
+                "--host-app" => options.host_app = Some(PathBuf::from(value)),
                 "--work" => options.work = Some(PathBuf::from(value)),
                 "--record" => options.record = Some(PathBuf::from(value)),
                 _ => return Err(format!("unknown option {flag}")),

@@ -4484,6 +4484,22 @@ dependencies = [
 ]
 
 [[package]]
+name = "stadesk-lab"
+version = "27.0.1"
+dependencies = [
+ "libc",
+ "serde_json",
+ "stadesk-codec",
+ "stadesk-core",
+ "stadesk-desktop",
+ "stadesk-net",
+ "stadesk-server",
+ "stadesk-session",
+ "tokio",
+ "windows",
+]
+
+[[package]]
 name = "stadesk-net"
 version = "27.0.1"
 dependencies = [

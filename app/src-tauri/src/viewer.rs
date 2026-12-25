@@ -229,6 +229,7 @@ pub async fn connect_to(
     )
     .await
     .map_err(UiError::from)?;
+    session.announce_recovery();
     let session_id = state.next_id();
     lock(&state.viewers).insert(
         session_id,

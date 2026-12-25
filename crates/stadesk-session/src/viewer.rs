@@ -95,13 +95,7 @@ fn without_superseded(messages: Vec<ControllerMessage>) -> Vec<ControllerMessage
         )
     };
     let mut kept: Vec<ControllerMessage> = Vec::with_capacity(messages.len());
-    let mut keyframe_requested = false;
     for message in messages {
-        if message == ControllerMessage::KeyframeRequest
-            && std::mem::replace(&mut keyframe_requested, true)
-        {
-            continue;
-        }
         match kept.last_mut() {
             Some(last) if is_move(&message) && is_move(last) => *last = message,
             _ => kept.push(message),
@@ -301,6 +295,11 @@ impl ViewerSession {
             .map_err(|_| SessionError::Closed)
     }
 
+    pub fn announce_recovery(&self) {
+        self.request_keyframe();
+        self.request_keyframe();
+    }
+
     pub fn request_keyframe(&self) {
         let _ = self.control.send(ControllerMessage::KeyframeRequest);
     }
@@ -324,7 +323,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn queued_moves_and_keyframe_requests_collapse_in_order() {
+    fn queued_moves_collapse_and_everything_else_keeps_its_order() {
         let moved = |x| ControllerMessage::Input(InputEvent::PointerMove { x, y: 0 });
         let key = |pressed| ControllerMessage::Input(InputEvent::Key { usage: 4, pressed });
         let kept = without_superseded(vec![
@@ -344,6 +343,8 @@ mod tests {
                 moved(2),
                 ControllerMessage::KeyframeRequest,
                 key(true),
+                moved(3),
+                ControllerMessage::KeyframeRequest,
                 moved(4),
                 key(false),
                 ControllerMessage::Bye,

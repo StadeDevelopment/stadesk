@@ -12,9 +12,11 @@ const CONGESTED_SHARE: f64 = 0.25;
 const CLEAR_SHARE: f64 = 0.05;
 const MAX_PAUSE: Duration = Duration::from_millis(500);
 const KEYFRAME_SPACING: Duration = Duration::from_millis(500);
+const CONGESTED_KEYFRAME_SPACING: Duration = Duration::from_secs(3);
 const REFINEMENTS: u32 = 30;
 const REFINEMENT_INTERVAL: Duration = Duration::from_millis(40);
 const IDLE_INTERVAL: Duration = Duration::from_secs(2);
+const CONGESTED_STARTUP_FACTOR: u32 = 4;
 const STARTUP_KEYFRAMES: [Duration; 2] = [Duration::from_millis(1_500), Duration::from_secs(5)];
 
 pub(crate) struct RateControl {
@@ -40,6 +42,13 @@ impl RateControl {
 
     pub(crate) fn blocked_for(&mut self, blocked: Duration) {
         self.blocked += blocked;
+    }
+
+    fn congested(&self, now: Instant) -> bool {
+        let recently = self
+            .congested_at
+            .is_some_and(|at| now.duration_since(at) < RECOVERY_DELAY);
+        recently || self.blocked >= RATE_PERIOD.mul_f64(CONGESTED_SHARE)
     }
 
     pub(crate) fn sent(&mut self, bytes: usize) {
@@ -99,6 +108,7 @@ pub(crate) struct Pipeline {
     resume_at: Option<Instant>,
     stream_started: Instant,
     startup_keyframes: usize,
+    viewer_recovers: bool,
 }
 
 impl Pipeline {
@@ -112,7 +122,12 @@ impl Pipeline {
             resume_at: None,
             stream_started: now,
             startup_keyframes: 0,
+            viewer_recovers: false,
         }
+    }
+
+    pub(crate) fn set_viewer_recovers(&mut self, recovers: bool) {
+        self.viewer_recovers = recovers;
     }
 
     pub(crate) fn blocked_for(&mut self, blocked: Duration) {
@@ -133,14 +148,30 @@ impl Pipeline {
     }
 
     fn startup_keyframe_due(&self, now: Instant) -> bool {
+        if self.viewer_recovers {
+            return false;
+        }
         STARTUP_KEYFRAMES
             .get(self.startup_keyframes)
-            .is_some_and(|after| now.duration_since(self.stream_started) >= *after)
+            .is_some_and(|after| {
+                let waited = now.duration_since(self.stream_started);
+                waited >= *after * CONGESTED_STARTUP_FACTOR
+                    || (waited >= *after && !self.rate.congested(now))
+            })
+    }
+
+    pub(crate) fn declines_keyframe(&self, now: Instant) -> bool {
+        self.rate.congested(now) && !self.may_force_keyframe(now)
     }
 
     fn may_force_keyframe(&self, now: Instant) -> bool {
+        let spacing = if self.rate.congested(now) {
+            CONGESTED_KEYFRAME_SPACING
+        } else {
+            KEYFRAME_SPACING
+        };
         self.last_keyframe
-            .is_none_or(|at| now.duration_since(at) >= KEYFRAME_SPACING)
+            .is_none_or(|at| now.duration_since(at) >= spacing)
     }
 
     pub(crate) fn changed(
@@ -287,6 +318,40 @@ mod tests {
         assert_eq!(keyframes(&repeated), 1);
         let following = pipeline.unchanged(1_540, false).unwrap().unwrap();
         assert_eq!(keyframes(&following), 0);
+    }
+
+    #[test]
+    fn a_viewer_that_recovers_itself_gets_no_unasked_keyframes() {
+        let start = Instant::now();
+        let mut pipeline = Pipeline::new(start);
+        pipeline.set_viewer_recovers(true);
+        assert!(!pipeline.startup_keyframe_due(start + Duration::from_secs(60)));
+    }
+
+    #[test]
+    fn a_congested_link_postpones_but_never_loses_the_second_keyframe() {
+        let start = Instant::now();
+        let mut pipeline = Pipeline::new(start);
+        pipeline.stream_started = start;
+        let first = start + STARTUP_KEYFRAMES[0];
+        assert!(pipeline.startup_keyframe_due(first));
+        pipeline.blocked_for(RATE_PERIOD);
+        assert!(!pipeline.startup_keyframe_due(first));
+        let latest = start + STARTUP_KEYFRAMES[0] * CONGESTED_STARTUP_FACTOR;
+        assert!(pipeline.startup_keyframe_due(latest));
+    }
+
+    #[test]
+    fn a_congested_link_is_not_filled_with_requested_keyframes() {
+        let start = Instant::now();
+        let mut pipeline = Pipeline::new(start);
+        pipeline.last_keyframe = Some(start);
+        assert!(pipeline.may_force_keyframe(start + KEYFRAME_SPACING));
+        pipeline.blocked_for(RATE_PERIOD);
+        assert!(!pipeline.may_force_keyframe(start + KEYFRAME_SPACING));
+        assert!(pipeline.declines_keyframe(start + KEYFRAME_SPACING));
+        assert!(!pipeline.declines_keyframe(start + CONGESTED_KEYFRAME_SPACING));
+        assert!(pipeline.may_force_keyframe(start + CONGESTED_KEYFRAME_SPACING));
     }
 
     #[test]

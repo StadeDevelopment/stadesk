@@ -12,6 +12,7 @@ use tokio::time::timeout;
 
 use crate::error::SessionError;
 use crate::input_queue::{InputCommand, InputQueue};
+use crate::keyframe_demand::{KeyframeDemand, RequestReader};
 use crate::message::{ByeReason, CODEC_VP9, ControllerMessage, HostMessage};
 use crate::pipeline::{Encoded, Pipeline};
 use crate::source::{DesktopProvider, InputSink};
@@ -137,7 +138,7 @@ fn run_input(sink: Box<dyn InputSink>, commands: &InputQueue) {
 struct CaptureLinks {
     frames: mpsc::Sender<Vec<HostMessage>>,
     stop: Arc<AtomicBool>,
-    keyframe: Arc<AtomicBool>,
+    keyframe: Arc<KeyframeDemand>,
     input: Arc<InputQueue>,
     input_status: tokio::sync::oneshot::Sender<Result<(), DesktopError>>,
 }
@@ -221,7 +222,11 @@ fn run_capture(
             Ok(frame) => frame,
             Err(_) => break ByeReason::CaptureFailed,
         };
-        let keyframe_wanted = keyframe.load(Ordering::Acquire);
+        if keyframe.wanted() && pipeline.declines_keyframe(Instant::now()) {
+            keyframe.satisfied();
+        }
+        let keyframe_wanted = keyframe.wanted();
+        pipeline.set_viewer_recovers(keyframe.viewer_recovers());
         let timestamp = started.elapsed().as_millis() as i64;
         let encoded = match frame {
             Some(frame) => pipeline.changed(frame, timestamp, keyframe_wanted),
@@ -233,7 +238,7 @@ fn run_capture(
             Err(_) => break ByeReason::CaptureFailed,
         };
         if encoded.packets.iter().any(|packet| packet.keyframe) {
-            keyframe.store(false, Ordering::Release);
+            keyframe.satisfied();
         }
         if let Some((width, height)) = encoded.resized {
             input.push(InputCommand::Resize(width, height));
@@ -263,7 +268,7 @@ pub async fn serve(
 
     let (frame_sender, mut frame_receiver) = mpsc::channel(1);
     let stop = Arc::new(AtomicBool::new(false));
-    let keyframe = Arc::new(AtomicBool::new(true));
+    let keyframe = Arc::new(KeyframeDemand::new());
     let input = Arc::new(InputQueue::default());
     let (status_sender, status_receiver) = tokio::sync::oneshot::channel();
     let links = CaptureLinks {
@@ -290,15 +295,17 @@ pub async fn serve(
         Ok::<(), SessionError>(())
     };
     let incoming = async {
+        let mut requests = RequestReader::default();
         loop {
             match receive_message(&mut receiver).await? {
                 Some(ControllerMessage::Input(event)) => {
+                    requests.other_message();
                     if !input.push(InputCommand::Event(event)) {
                         return Err(SessionError::Protocol);
                     }
                 }
                 Some(ControllerMessage::KeyframeRequest) => {
-                    keyframe.store(true, Ordering::Release);
+                    requests.request(Instant::now(), &keyframe);
                 }
                 Some(ControllerMessage::Bye) | None => return Ok::<(), SessionError>(()),
                 Some(ControllerMessage::AccessRequest(_)) => return Err(SessionError::Protocol),

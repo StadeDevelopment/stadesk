@@ -2,6 +2,7 @@ mod connect;
 mod error;
 mod host;
 mod input_queue;
+mod keyframe_demand;
 mod message;
 mod pipeline;
 mod source;

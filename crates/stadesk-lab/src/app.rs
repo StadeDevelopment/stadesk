@@ -116,15 +116,11 @@ pub async fn run(options: &Options) -> Outcome<Value> {
     let server = RunningServer::start(localhost, &ServerCertificate::generate()?)?;
     let host = seat(work.join("host"))?;
     let viewer = seat(work.join("viewer"))?;
-    configure(
-        &host,
-        &server,
-        &[hex(viewer.identity.public().encode().as_ref())],
-    )?;
+    configure(&host, &server, &[hex(viewer.identity.public().encode())])?;
     configure(&viewer, &server, &[])?;
     std::fs::write(
         viewer.directory.join("peer.hex"),
-        hex(host.identity.public().encode().as_ref()),
+        hex(host.identity.public().encode()),
     )?;
 
     let host_process = launch(binary, &host, options, None)?;

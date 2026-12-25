@@ -23,6 +23,8 @@ use stadesk_lab::scene::{Injected, Scene, SyntheticDesktop, read_stamp};
 
 const PASSWORD: &str = "synthetic lab password";
 const ONLINE_TIMEOUT: Duration = Duration::from_secs(15);
+const FIRST_RETRY: Duration = Duration::from_secs(1);
+const LAST_RETRY: Duration = Duration::from_secs(8);
 const MOVE_INTERVAL: Duration = Duration::from_millis(16);
 
 #[cfg(feature = "unbounded-delivery")]
@@ -183,7 +185,17 @@ pub async fn run(options: &Options) -> Result<Value, Box<dyn Error + Send + Sync
     let mut seen = Observed::default();
     let mut decoder: Option<Vp9Decoder> = None;
     let mut needs_keyframe = true;
-    let mut requested_at: Option<Instant> = None;
+    let mut retry_delay = FIRST_RETRY;
+    let mut retry_at: Option<Instant> = None;
+    let recovers = match options.viewer {
+        ViewerModel::Legacy => false,
+        ViewerModel::Late => true,
+        ViewerModel::Ready => !cfg!(feature = "unbounded-delivery"),
+    };
+    #[cfg(not(feature = "unbounded-delivery"))]
+    if recovers {
+        viewer.announce_recovery();
+    }
     let mut last_decoded_at: Option<Instant> = None;
     let mut last_sequence = 0u32;
     let mut moves: Vec<(u32, u32, Instant)> = Vec::new();
@@ -203,12 +215,14 @@ pub async fn run(options: &Options) -> Result<Value, Box<dyn Error + Send + Sync
                     }
                     moves.push((position.0, position.1, Instant::now()));
                 }
-                let stalled = options.viewer == ViewerModel::Late
+                let now = Instant::now();
+                let stalled = recovers
                     && needs_keyframe
-                    && Instant::now() >= ready_at
-                    && requested_at.is_none_or(|at| at.elapsed() > Duration::from_secs(1));
+                    && now >= ready_at
+                    && retry_at.is_some_and(|at| now >= at);
                 if stalled {
-                    requested_at = Some(Instant::now());
+                    retry_at = Some(now + retry_delay);
+                    retry_delay = (retry_delay * 2).min(LAST_RETRY);
                     seen.keyframe_requests += 1;
                     viewer.request_keyframe();
                 }
@@ -229,6 +243,8 @@ pub async fn run(options: &Options) -> Result<Value, Box<dyn Error + Send + Sync
                 seen.sizes.push((width, height));
                 decoder = Some(Vp9Decoder::new(4)?);
                 needs_keyframe = true;
+                retry_delay = FIRST_RETRY;
+                retry_at = Some(Instant::now() + FIRST_RETRY);
             }
             StreamEvent::Packet { keyframe, data, .. } => {
                 let now = Instant::now();

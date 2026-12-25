@@ -29,7 +29,7 @@ const RATE_BUFFER_MS: c_uint = 1_000;
 const RATE_BUFFER_START_MS: c_uint = 500;
 const RATE_BUFFER_TARGET_MS: c_uint = 600;
 const MAX_KEYFRAME_PERCENT: c_int = 1_500;
-const NOMINAL_FRAME_MS: u32 = 33;
+const NOMINAL_FRAME_MS: std::ffi::c_ulong = 33;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct EncoderSettings {
@@ -292,7 +292,7 @@ impl Vp9Encoder {
                 self.context.as_mut_ptr(),
                 &image,
                 timestamp,
-                NOMINAL_FRAME_MS.into(),
+                NOMINAL_FRAME_MS,
                 flags,
                 VPX_DL_REALTIME as vpx_enc_deadline_t,
             )

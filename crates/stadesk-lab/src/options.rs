@@ -5,6 +5,12 @@ use stadesk_session::Route;
 
 use stadesk_lab::scene::Scene;
 
+const DEFAULT_CAPTURE_RATE: u32 = if cfg!(feature = "unbounded-delivery") {
+    30
+} else {
+    60
+};
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ViewerModel {
     Ready,
@@ -26,6 +32,8 @@ pub struct Options {
     pub decoder_delay: Duration,
     pub threads: Option<u32>,
     pub repeat: u32,
+    pub speed: Option<i32>,
+    pub capture_rate: u32,
     pub record: Option<PathBuf>,
     pub app: Option<PathBuf>,
     pub host_app: Option<PathBuf>,
@@ -47,6 +55,8 @@ impl Options {
             decoder_delay: Duration::ZERO,
             threads: None,
             repeat: 1,
+            speed: None,
+            capture_rate: DEFAULT_CAPTURE_RATE,
             record: None,
             app: None,
             host_app: None,
@@ -92,6 +102,14 @@ impl Options {
                 "--app" => options.app = Some(PathBuf::from(value)),
                 "--host-app" => options.host_app = Some(PathBuf::from(value)),
                 "--work" => options.work = Some(PathBuf::from(value)),
+                "--speed" => options.speed = value.parse().ok(),
+                "--capture-fps" => {
+                    options.capture_rate = value
+                        .parse()
+                        .ok()
+                        .filter(|rate| *rate > 0)
+                        .ok_or("invalid capture rate")?;
+                }
                 "--record" => options.record = Some(PathBuf::from(value)),
                 _ => return Err(format!("unknown option {flag}")),
             }

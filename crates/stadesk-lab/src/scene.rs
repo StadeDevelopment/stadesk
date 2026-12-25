@@ -10,7 +10,7 @@ const CELL: usize = 16;
 const BITS_PER_ROW: usize = 16;
 const STAMP_BITS: usize = 64;
 const CURSOR: usize = 20;
-const FRAME_INTERVAL: Duration = Duration::from_millis(33);
+const VIDEO_MARGIN: usize = 256;
 pub const STAMP_WIDTH: usize = CELL * BITS_PER_ROW;
 pub const STAMP_HEIGHT: usize = CELL * STAMP_BITS / BITS_PER_ROW;
 
@@ -20,6 +20,7 @@ pub enum Scene {
     Mouse,
     Typing,
     Motion,
+    Video,
     Resize,
 }
 
@@ -37,6 +38,7 @@ impl Scene {
             "mouse" => Self::Mouse,
             "typing" => Self::Typing,
             "motion" => Self::Motion,
+            "video" => Self::Video,
             "resize" => Self::Resize,
             _ => return None,
         })
@@ -63,6 +65,7 @@ pub struct SyntheticDesktop {
     pub height: u32,
     pub epoch: Instant,
     pub epoch_ms: u32,
+    pub capture_rate: u32,
     pub injected: Arc<Injected>,
 }
 
@@ -74,6 +77,8 @@ struct SyntheticFrames {
     epoch: Instant,
     epoch_ms: u32,
     started: Instant,
+    interval: Duration,
+    texture: Vec<u8>,
     sequence: u32,
     pointer: (u32, u32),
     last: Option<Instant>,
@@ -169,12 +174,58 @@ pub fn read_stamp(luma: &[u8], width: usize) -> Option<Stamp> {
     })
 }
 
+fn video_texture(width: usize, height: usize) -> Vec<u8> {
+    let lattice = |octave: u64, channel: u64, x: usize, y: usize| {
+        (noise(octave << 56 ^ channel << 48 ^ (y as u64) << 24 ^ x as u64) & 0xff) as f32
+    };
+    let mut texture = vec![255u8; width * height * BYTES];
+    for y in 0..height {
+        for x in 0..width {
+            for channel in 0..3 {
+                let mut value = 0.0;
+                for (octave, (cell, weight)) in [(128usize, 0.6f32), (32, 0.25), (6, 0.15)]
+                    .into_iter()
+                    .enumerate()
+                {
+                    let (column, row) = (x / cell, y / cell);
+                    let across = (x % cell) as f32 / cell as f32;
+                    let down = (y % cell) as f32 / cell as f32;
+                    let corner =
+                        |dx, dy| lattice(octave as u64, channel as u64, column + dx, row + dy);
+                    let upper = corner(0, 0) * (1.0 - across) + corner(1, 0) * across;
+                    let lower = corner(0, 1) * (1.0 - across) + corner(1, 1) * across;
+                    value += weight * (upper * (1.0 - down) + lower * down);
+                }
+                texture[(y * width + x) * BYTES + channel] = value as u8;
+            }
+        }
+    }
+    texture
+}
+
 impl SyntheticFrames {
     fn advance(&mut self) -> bool {
         let first = self.last.is_none();
         let tick = self.sequence;
         match self.scene {
             Scene::Static => first,
+            Scene::Video => {
+                let phase = self.started.elapsed().as_secs_f64();
+                let shift = |speed: f64| {
+                    let swing = (phase * speed).sin() * 0.5 + 0.5;
+                    (swing * (VIDEO_MARGIN - 1) as f64) as usize
+                };
+                let (left, top) = (shift(0.9), shift(0.6));
+                let row_bytes = self.width * BYTES;
+                let texture_row = (self.width + VIDEO_MARGIN) * BYTES;
+                for y in STAMP_HEIGHT..self.height {
+                    let source = (y + top) * texture_row + left * BYTES;
+                    let target = y * row_bytes;
+                    self.canvas[target..target + row_bytes]
+                        .copy_from_slice(&self.texture[source..source + row_bytes]);
+                }
+                true
+            }
             Scene::Resize => {
                 let small = self.started.elapsed().as_secs() % 4 >= 2;
                 let target = if small { (1280, 720) } else { (1366, 768) };
@@ -269,9 +320,9 @@ impl FrameSource for SyntheticFrames {
                 return Ok(None);
             }
             if let Some(last) = self.last
-                && last + FRAME_INTERVAL > now
+                && last + self.interval > now
             {
-                std::thread::sleep((last + FRAME_INTERVAL - now).min(deadline - now));
+                std::thread::sleep((last + self.interval - now).min(deadline - now));
                 continue;
             }
             if self.advance() {
@@ -319,6 +370,12 @@ impl SyntheticDesktop {
             epoch: self.epoch,
             epoch_ms: self.epoch_ms,
             started: Instant::now(),
+            interval: Duration::from_secs(1) / self.capture_rate.max(1),
+            texture: if self.scene == Scene::Video {
+                video_texture(width + VIDEO_MARGIN, height + VIDEO_MARGIN)
+            } else {
+                Vec::new()
+            },
             sequence: 0,
             pointer: (0, 0),
             last: None,
@@ -349,6 +406,7 @@ mod tests {
             height: 720,
             epoch: Instant::now(),
             epoch_ms: 0,
+            capture_rate: 30,
             injected: Arc::default(),
         };
         let mut frames = desktop.frames();
@@ -374,6 +432,7 @@ mod tests {
             height: 360,
             epoch: Instant::now(),
             epoch_ms: 0,
+            capture_rate: 30,
             injected: Arc::default(),
         };
         let mut frames = desktop.frames();

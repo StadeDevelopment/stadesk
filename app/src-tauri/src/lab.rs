@@ -70,6 +70,7 @@ pub fn desktop() -> Arc<SyntheticDesktop> {
         height,
         epoch: Instant::now(),
         epoch_ms: unix_ms() as u32,
+        capture_rate: 60,
         injected: injected(),
     })
 }

@@ -142,6 +142,7 @@ pub async fn run(options: &Options) -> Result<Value, Box<dyn Error + Send + Sync
                 height: options.height,
                 epoch,
                 epoch_ms: 0,
+                capture_rate: options.capture_rate,
                 injected: Arc::clone(&injected),
             }),
             delegate: Arc::new(Unattended),

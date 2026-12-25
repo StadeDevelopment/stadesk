@@ -4,13 +4,27 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
 
 use serde_json::{Value, json};
-use stadesk_codec::{EncoderSettings, I420Frame, Vp9Encoder};
+use stadesk_codec::{EncoderSettings, I420Frame, Vp9Decoder, Vp9Encoder};
 use stadesk_desktop::InputEvent;
 use stadesk_session::{DesktopProvider, bitrate_for};
 
 use crate::options::Options;
 use stadesk_lab::meter::{percentile, usage};
 use stadesk_lab::scene::SyntheticDesktop;
+
+fn luma_psnr(original: &[u8], shown: &[u8]) -> f64 {
+    let squared: u64 = original
+        .iter()
+        .zip(shown)
+        .map(|(left, right)| u64::from(left.abs_diff(*right)).pow(2))
+        .sum();
+    let mean = squared as f64 / original.len().max(1) as f64;
+    if mean == 0.0 {
+        99.0
+    } else {
+        10.0 * (255.0f64 * 255.0 / mean).log10()
+    }
+}
 
 pub fn run(options: &Options) -> Result<Value, Box<dyn Error + Send + Sync>> {
     let desktop = SyntheticDesktop {
@@ -19,6 +33,7 @@ pub fn run(options: &Options) -> Result<Value, Box<dyn Error + Send + Sync>> {
         height: options.height,
         epoch: Instant::now(),
         epoch_ms: 0,
+        capture_rate: options.capture_rate,
         injected: Arc::default(),
     };
     let opened = desktop.open()?;
@@ -45,7 +60,13 @@ pub fn run(options: &Options) -> Result<Value, Box<dyn Error + Send + Sync>> {
     if let Some(threads) = options.threads {
         settings.threads = threads;
     }
+    if let Some(speed) = options.speed {
+        settings.speed = speed;
+    }
     let mut encoder = Vp9Encoder::new(settings)?;
+    let mut decoder = Vp9Decoder::new(1)?;
+    let mut encode_cpu_ms = Vec::new();
+    let mut quality_db = Vec::new();
     let mut convert_ms = Vec::new();
     let mut encode_ms = Vec::new();
     let mut keyframes = Vec::new();
@@ -64,15 +85,21 @@ pub fn run(options: &Options) -> Result<Value, Box<dyn Error + Send + Sync>> {
         let begun = Instant::now();
         let image = I420Frame::from_bgra(frame.width, frame.height, &frame.bgra, frame.stride())?;
         convert_ms.push(begun.elapsed().as_secs_f64() * 1000.0);
+        let cpu_before = usage().cpu;
         let begun = Instant::now();
-        for packet in encoder.encode(&image, started.elapsed().as_millis() as i64, false)? {
+        let packets = encoder.encode(&image, started.elapsed().as_millis() as i64, false)?;
+        encode_ms.push(begun.elapsed().as_secs_f64() * 1000.0);
+        encode_cpu_ms.push((usage().cpu - cpu_before).as_secs_f64() * 1000.0);
+        for packet in packets {
+            if let Some(shown) = decoder.decode(&packet.data)?.last() {
+                quality_db.push(luma_psnr(image.y(), shown.y()));
+            }
             if packet.keyframe {
                 keyframes.push(count);
                 first_keyframe_bytes = first_keyframe_bytes.max(packet.data.len());
             }
             bytes += packet.data.len();
         }
-        encode_ms.push(begun.elapsed().as_secs_f64() * 1000.0);
         count += 1;
     }
     let elapsed = started.elapsed().as_secs_f64();
@@ -92,6 +119,10 @@ pub fn run(options: &Options) -> Result<Value, Box<dyn Error + Send + Sync>> {
         "encode_ms_p95": percentile(&encode_ms, 0.95),
         "cpu_percent_of_one_core": (after.cpu - before.cpu).as_secs_f64() / elapsed * 100.0,
         "kbps": bytes as f64 * 8.0 / 1000.0 / elapsed,
+        "speed": settings.speed,
+        "encode_cpu_ms_mean": encode_cpu_ms.iter().sum::<f64>() / encode_cpu_ms.len().max(1) as f64,
+        "luma_psnr_db_p50": percentile(&quality_db, 0.5),
+        "luma_psnr_db_p5": percentile(&quality_db, 0.05),
         "largest_keyframe_bytes": first_keyframe_bytes,
         "keyframe_positions": keyframes,
     }))

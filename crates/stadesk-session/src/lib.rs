@@ -6,6 +6,7 @@ mod keyframe_demand;
 mod message;
 mod pipeline;
 mod source;
+mod tempo;
 mod viewer;
 
 pub use connect::{

@@ -2,6 +2,7 @@ use crate::error::DesktopError;
 
 pub(crate) const BGRA_BYTES: usize = 4;
 const MAX_FRAME_RATE: u32 = 120;
+const DEFAULT_FRAME_RATE: u32 = if cfg!(windows) { 60 } else { 30 };
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct DisplayInfo {
@@ -20,7 +21,7 @@ pub struct CaptureOptions {
 impl Default for CaptureOptions {
     fn default() -> Self {
         Self {
-            max_frame_rate: 30,
+            max_frame_rate: DEFAULT_FRAME_RATE,
             show_cursor: true,
         }
     }

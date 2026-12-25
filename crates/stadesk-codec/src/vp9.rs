@@ -22,9 +22,10 @@ const CYCLIC_REFRESH_AQ: c_int = 3;
 const MIN_TILE_WIDTH: u32 = 256;
 const MAX_THREADS: u32 = 8;
 const MAX_SPEED: i32 = 9;
-const DEFAULT_SPEED: i32 = 8;
+const DEFAULT_SPEED: i32 = 9;
 const DEFAULT_USAGE: c_uint = 0;
 const DEFAULT_THREAD_LIMIT: u32 = 4;
+const SINGLE_THREAD_PIXELS: u64 = 2_560 * 1_440;
 const RATE_BUFFER_MS: c_uint = 1_000;
 const RATE_BUFFER_START_MS: c_uint = 500;
 const RATE_BUFFER_TARGET_MS: c_uint = 600;
@@ -40,12 +41,18 @@ pub struct EncoderSettings {
     pub speed: i32,
 }
 
+fn default_threads(width: u32, height: u32, cores: u32) -> u32 {
+    if u64::from(width) * u64::from(height) <= SINGLE_THREAD_PIXELS {
+        1
+    } else {
+        (cores / 2).clamp(1, DEFAULT_THREAD_LIMIT)
+    }
+}
+
 impl EncoderSettings {
     pub fn new(width: u32, height: u32, bitrate_kbps: u32) -> Self {
-        let threads = std::thread::available_parallelism()
-            .map(|count| count.get() as u32 / 2)
-            .unwrap_or(1)
-            .clamp(1, DEFAULT_THREAD_LIMIT);
+        let cores = std::thread::available_parallelism().map_or(1, |count| count.get() as u32);
+        let threads = default_threads(width, height, cores);
         Self {
             width,
             height,
@@ -221,6 +228,13 @@ impl Vp9Encoder {
         let status =
             unsafe { vpx_sys::vpx_codec_control_(self.context.as_mut_ptr(), id as c_int, value) };
         libvpx_result(status, Some(self.context.as_ref()), "encoder control")
+    }
+
+    pub fn set_speed(&mut self, speed: i32) -> Result<(), CodecError> {
+        if !(0..=MAX_SPEED).contains(&speed) {
+            return Err(CodecError::InvalidSetting("speed must be between 0 and 9"));
+        }
+        self.control(vp8e_enc_control_id::VP8E_SET_CPUUSED, speed)
     }
 
     pub fn set_bitrate(&mut self, bitrate_kbps: u32) -> Result<(), CodecError> {
@@ -510,6 +524,35 @@ mod tests {
         assert_eq!(settings(1920, 2).tile_columns_log2(), 1);
         assert_eq!(settings(320, 8).tile_columns_log2(), 0);
         assert_eq!(settings(3840, 8).tile_columns_log2(), 3);
+    }
+
+    #[test]
+    fn large_screens_use_more_threads_and_common_ones_stay_light() {
+        assert_eq!(default_threads(1920, 1080, 16), 1);
+        assert_eq!(default_threads(2560, 1440, 16), 1);
+        assert_eq!(default_threads(3840, 2160, 16), 4);
+        assert_eq!(default_threads(3840, 2160, 2), 1);
+    }
+
+    #[test]
+    fn the_speed_can_change_between_frames() {
+        let (width, height) = (320, 240);
+        let mut encoder = Vp9Encoder::new(EncoderSettings::new(width, height, 2000)).unwrap();
+        let mut decoder = Vp9Decoder::new(1).unwrap();
+        assert!(encoder.set_speed(10).is_err());
+        for index in 0..40u32 {
+            encoder
+                .set_speed([9, 7, 8][index as usize / 5 % 3])
+                .unwrap();
+            let original = frame(width, height, index * 3);
+            let packets = encoder
+                .encode(&original, i64::from(index) * 33, false)
+                .unwrap();
+            let decoded = decoder.decode(&packets[0].data).unwrap();
+            if index >= 5 {
+                assert!(luma_psnr(&original, &decoded[0]) > 30.0, "frame {index}");
+            }
+        }
     }
 
     #[test]

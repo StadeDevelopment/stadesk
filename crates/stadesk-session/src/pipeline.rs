@@ -4,14 +4,14 @@ use stadesk_codec::{CodecError, EncodedFrame, EncoderSettings, I420Frame, Vp9Enc
 use stadesk_desktop::CapturedFrame;
 
 use crate::source::bitrate_for;
+use crate::tempo::Tempo;
 
 const RATE_PERIOD: Duration = Duration::from_millis(500);
 const RECOVERY_DELAY: Duration = Duration::from_secs(2);
 const MIN_BITRATE_KBPS: u32 = 250;
 const CONGESTED_SHARE: f64 = 0.25;
 const CLEAR_SHARE: f64 = 0.05;
-const MAX_PAUSE: Duration = Duration::from_millis(250);
-const WORK_PER_REST: u32 = 4;
+const LIMITED_SHARE: f64 = 0.6;
 const KEYFRAME_SPACING: Duration = Duration::from_millis(500);
 const CONGESTED_KEYFRAME_SPACING: Duration = Duration::from_secs(3);
 const REFINEMENTS: u32 = 30;
@@ -52,6 +52,10 @@ impl RateControl {
         recently || self.blocked >= RATE_PERIOD.mul_f64(CONGESTED_SHARE)
     }
 
+    fn limited(&self) -> bool {
+        f64::from(self.bitrate) < f64::from(self.ceiling) * LIMITED_SHARE
+    }
+
     pub(crate) fn sent(&mut self, bytes: usize) {
         self.bytes += bytes;
     }
@@ -89,10 +93,6 @@ impl RateControl {
     }
 }
 
-fn rest_after(work: Duration) -> Duration {
-    (work / WORK_PER_REST).min(MAX_PAUSE)
-}
-
 struct Active {
     encoder: Vp9Encoder,
     image: I420Frame,
@@ -110,7 +110,7 @@ pub(crate) struct Pipeline {
     last_keyframe: Option<Instant>,
     last_encoded: Option<Instant>,
     refinements: u32,
-    resume_at: Option<Instant>,
+    tempo: Tempo,
     stream_started: Instant,
     startup_keyframes: usize,
     viewer_recovers: bool,
@@ -124,7 +124,7 @@ impl Pipeline {
             last_keyframe: None,
             last_encoded: None,
             refinements: 0,
-            resume_at: None,
+            tempo: Tempo::new(),
             stream_started: now,
             startup_keyframes: 0,
             viewer_recovers: false,
@@ -140,8 +140,7 @@ impl Pipeline {
     }
 
     pub(crate) fn pause(&self, now: Instant) -> Duration {
-        self.resume_at
-            .map_or(Duration::ZERO, |at| at.saturating_duration_since(now))
+        self.tempo.pause(now)
     }
 
     pub(crate) fn poll_interval(&self, longest: Duration) -> Duration {
@@ -194,7 +193,10 @@ impl Pipeline {
             let bitrate = bitrate_for(width, height);
             let image = I420Frame::from_bgra(width, height, &frame.bgra, frame.stride())?;
             self.active = Some(Active {
-                encoder: Vp9Encoder::new(EncoderSettings::new(width, height, bitrate))?,
+                encoder: Vp9Encoder::new(EncoderSettings {
+                    speed: self.tempo.speed(),
+                    ..EncoderSettings::new(width, height, bitrate)
+                })?,
                 image,
                 shown: frame,
             });
@@ -255,6 +257,8 @@ impl Pipeline {
         let startup = resized.is_none() && self.startup_keyframe_due(begun);
         let force = startup || (keyframe_wanted && self.may_force_keyframe(begun));
         let bitrate = self.rate.update(begun);
+        let limited = self.rate.limited();
+        let speed = self.tempo.choose_speed(begun, limited);
         let Some(active) = self.active.as_mut() else {
             return Ok(Encoded {
                 resized,
@@ -263,6 +267,9 @@ impl Pipeline {
         };
         if let Some(bitrate) = bitrate {
             active.encoder.set_bitrate(bitrate)?;
+        }
+        if let Some(speed) = speed {
+            active.encoder.set_speed(speed)?;
         }
         let packets = active.encoder.encode(&active.image, timestamp_ms, force)?;
         self.rate
@@ -273,7 +280,7 @@ impl Pipeline {
             self.startup_keyframes += usize::from(startup);
         }
         self.last_encoded = Some(finished);
-        self.resume_at = Some(finished + rest_after(finished.duration_since(begun)));
+        self.tempo.finished(begun, finished, limited);
         Ok(Encoded { resized, packets })
     }
 }
@@ -357,15 +364,6 @@ mod tests {
         assert!(pipeline.declines_keyframe(start + KEYFRAME_SPACING));
         assert!(!pipeline.declines_keyframe(start + CONGESTED_KEYFRAME_SPACING));
         assert!(pipeline.may_force_keyframe(start + CONGESTED_KEYFRAME_SPACING));
-    }
-
-    #[test]
-    fn a_slow_computer_rests_without_halving_the_frame_rate() {
-        let work = Duration::from_millis(45);
-        let cycle = work + rest_after(work);
-        assert!(cycle <= Duration::from_millis(57));
-        assert!(rest_after(work) >= Duration::from_millis(10));
-        assert_eq!(rest_after(Duration::from_secs(5)), MAX_PAUSE);
     }
 
     #[test]

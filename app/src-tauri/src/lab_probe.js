@@ -65,6 +65,7 @@
     const latency = lab.latency.splice(0);
     const report = { ...lab, latency, overlay: overlay ? overlay.textContent : null };
     report.size = [canvas.width, canvas.height];
+    report.visible = document.visibilityState === "visible";
     window.__TAURI_INTERNALS__.invoke("lab_report", { report }).catch(() => undefined);
   };
   setInterval(send, 500);

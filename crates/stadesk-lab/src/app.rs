@@ -7,6 +7,7 @@ use std::time::{Duration, Instant};
 use serde_json::{Value, json};
 use stadesk_core::{Identity, fill_random};
 use stadesk_lab::meter::percentile;
+use stadesk_lab::scene::Scene;
 use stadesk_net::ServerCertificate;
 use stadesk_server::RunningServer;
 
@@ -168,7 +169,25 @@ pub async fn run(options: &Options) -> Outcome<Value> {
         (Some(_), None) => true,
         (None, _) => false,
     };
-    let healthy = drawn.is_some() && !input_before_picture && last["outOfOrder"] == 0;
+    let moving = !matches!(options.scene, Scene::Static);
+    let input = if host_last["injected"].as_u64().unwrap_or_default() > 0 {
+        "PASS"
+    } else if last["visible"] == false {
+        "NOT_TESTED"
+    } else {
+        "FAIL"
+    };
+    let updates = match last["frames"].as_u64().unwrap_or_default() {
+        _ if !moving => "NOT_TESTED",
+        2.. => "PASS",
+        _ if input == "NOT_TESTED" && matches!(options.scene, Scene::Mouse) => "NOT_TESTED",
+        _ => "FAIL",
+    };
+    let healthy = input != "FAIL"
+        && updates != "FAIL"
+        && drawn.is_some()
+        && !input_before_picture
+        && last["outOfOrder"] == 0;
     tokio::time::timeout(Duration::from_secs(5), server.shutdown())
         .await
         .ok();
@@ -183,6 +202,9 @@ pub async fn run(options: &Options) -> Outcome<Value> {
         "drawn_latency_ms_p95": percentile(&latency, 0.95),
         "out_of_order": last["outOfOrder"],
         "overlay": last["overlay"],
+        "window_visible": last["visible"],
+        "input": input,
+        "updates": updates,
         "input_injected": host_last["injected"],
         "input_before_picture": input_before_picture,
         "host_cpu_percent": cpu_percent(&host_process),

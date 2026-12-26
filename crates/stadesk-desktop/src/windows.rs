@@ -27,6 +27,7 @@ use windows::core::Interface;
 use crate::error::DesktopError;
 use crate::frame::{CaptureOptions, CapturedFrame, DisplayInfo};
 use crate::input::InputInjector;
+use crate::pacing::ReturnSchedule;
 use crate::pointer::{PointerKind, PointerShape, draw_pointer};
 use crate::rotation::{Rotation, rotate_into_frame};
 use crate::windows_gdi::GdiCapturer;
@@ -152,6 +153,7 @@ pub struct ScreenCapturer {
     desktop: RECT,
     options: CaptureOptions,
     geometry_checked: Instant,
+    duplication_return: ReturnSchedule,
 }
 
 fn locate(display_id: u32) -> Result<(IDXGIAdapter1, IDXGIOutput, DXGI_OUTPUT_DESC), DesktopError> {
@@ -182,16 +184,25 @@ impl ScreenCapturer {
         let (adapter, output, description) = locate(display_id)?;
         let display = describe(display_id, &description);
         let desktop = description.DesktopCoordinates;
+        let now = Instant::now();
+        let mut duplication_return = ReturnSchedule::new();
         let backend = match Duplication::start(&adapter, &output, options) {
-            Ok(duplication) => Backend::Duplication(Box::new(duplication)),
-            Err(_) => Backend::Gdi(GdiCapturer::start(desktop, options)?),
+            Ok(duplication) => {
+                duplication_return.preferred_started(now);
+                Backend::Duplication(Box::new(duplication))
+            }
+            Err(_) => {
+                duplication_return.preferred_lost(now);
+                Backend::Gdi(GdiCapturer::start(desktop, options)?)
+            }
         };
         Ok(Self {
             backend,
             display,
             desktop,
             options,
-            geometry_checked: Instant::now(),
+            geometry_checked: now,
+            duplication_return,
         })
     }
 
@@ -201,9 +212,10 @@ impl ScreenCapturer {
         {
             return Ok(());
         }
-        self.geometry_checked = Instant::now();
+        let now = Instant::now();
+        self.geometry_checked = now;
         let _dpi = DpiAwareness::per_monitor();
-        let Ok((_, _, description)) = locate(self.display.id) else {
+        let Ok((adapter, output, description)) = locate(self.display.id) else {
             return Ok(());
         };
         if description.DesktopCoordinates != self.desktop {
@@ -213,6 +225,15 @@ impl ScreenCapturer {
             )?);
             self.desktop = description.DesktopCoordinates;
             self.display = describe(self.display.id, &description);
+        }
+        if self.duplication_return.due(now) {
+            match Duplication::start(&adapter, &output, self.options) {
+                Ok(duplication) => {
+                    self.duplication_return.preferred_started(now);
+                    self.backend = Backend::Duplication(Box::new(duplication));
+                }
+                Err(_) => self.duplication_return.postpone(now),
+            }
         }
         Ok(())
     }
@@ -245,7 +266,9 @@ impl ScreenCapturer {
                 Ok(frame) => Ok(frame),
                 Err(error) => match GdiCapturer::start(self.desktop, duplication.options) {
                     Ok(gdi) => {
-                        self.geometry_checked = Instant::now();
+                        let now = Instant::now();
+                        self.geometry_checked = now;
+                        self.duplication_return.preferred_lost(now);
                         self.backend = Backend::Gdi(gdi);
                         self.next_frame(timeout)
                     }

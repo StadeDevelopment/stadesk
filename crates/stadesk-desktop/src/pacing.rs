@@ -40,6 +40,51 @@ impl GrabPacing {
     }
 }
 
+const FIRST_RETURN: Duration = Duration::from_secs(5);
+const LONGEST_RETURN: Duration = Duration::from_secs(60);
+const PROVEN: Duration = Duration::from_secs(30);
+
+pub(crate) struct ReturnSchedule {
+    delay: Duration,
+    due: Option<Instant>,
+    preferred_since: Option<Instant>,
+}
+
+impl ReturnSchedule {
+    pub(crate) fn new() -> Self {
+        Self {
+            delay: FIRST_RETURN,
+            due: None,
+            preferred_since: None,
+        }
+    }
+
+    pub(crate) fn preferred_started(&mut self, now: Instant) {
+        self.preferred_since = Some(now);
+        self.due = None;
+    }
+
+    pub(crate) fn preferred_lost(&mut self, now: Instant) {
+        let proven = self
+            .preferred_since
+            .take()
+            .is_some_and(|since| now.duration_since(since) >= PROVEN);
+        if proven {
+            self.delay = FIRST_RETURN;
+        }
+        self.postpone(now);
+    }
+
+    pub(crate) fn postpone(&mut self, now: Instant) {
+        self.due = Some(now + self.delay);
+        self.delay = (self.delay * 2).min(LONGEST_RETURN);
+    }
+
+    pub(crate) fn due(&self, now: Instant) -> bool {
+        self.due.is_some_and(|due| now >= due)
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -80,5 +125,37 @@ mod tests {
         assert_eq!(pacing.wait(start), QUIET_INTERVAL);
         pacing.grabbed(start, start, true);
         assert_eq!(pacing.wait(start), ms(20));
+    }
+
+    #[test]
+    fn the_preferred_capture_is_retried_less_and_less_often() {
+        let mut now = Instant::now();
+        let mut schedule = ReturnSchedule::new();
+        assert!(!schedule.due(now));
+        schedule.preferred_lost(now);
+        for seconds in [5, 10, 20, 40, 60, 60] {
+            let wait = Duration::from_secs(seconds);
+            assert!(!schedule.due(now + wait - ms(1)), "{seconds}");
+            assert!(schedule.due(now + wait), "{seconds}");
+            now += wait;
+            schedule.postpone(now);
+        }
+    }
+
+    #[test]
+    fn only_a_capture_that_lasted_resets_the_retry_delay() {
+        let start = Instant::now();
+        let mut schedule = ReturnSchedule::new();
+        schedule.preferred_lost(start);
+        schedule.preferred_started(start + FIRST_RETURN);
+        let lost = start + FIRST_RETURN + ms(500);
+        schedule.preferred_lost(lost);
+        assert!(!schedule.due(lost + FIRST_RETURN));
+        assert!(schedule.due(lost + FIRST_RETURN * 2));
+
+        schedule.preferred_started(lost);
+        let lost = lost + PROVEN;
+        schedule.preferred_lost(lost);
+        assert!(schedule.due(lost + FIRST_RETURN));
     }
 }

@@ -241,12 +241,13 @@ async fn handle_request(context: RequestContext, request: IncomingRequest) {
     let _ = punch(&context.endpoint, request.controller);
     let direct = async {
         let streams = timeout(DIRECT_WAIT, waiting).await.ok()?.ok()?;
-        Some((streams.send, streams.recv))
+        Some((streams.send, streams.recv, streams.connection))
     };
     let relay = async {
         join_relay(&context.server_connection, request.token, RelayRole::Host)
             .await
             .ok()
+            .map(|(send, recv)| (send, recv, context.server_connection.clone()))
     };
     tokio::pin!(direct, relay);
     let streams = tokio::select! {
@@ -255,13 +256,13 @@ async fn handle_request(context: RequestContext, request: IncomingRequest) {
         else => None,
     };
     context.acceptor.cancel(&request.token);
-    let Some((send, recv)) = streams else {
+    let Some((send, recv, connection)) = streams else {
         return;
     };
     let Ok(channel) = SecureChannel::respond(send, recv, &context.identity).await else {
         return;
     };
-    let _ = serve(channel, &context.settings).await;
+    let _ = serve(channel, connection, &context.settings).await;
 }
 
 #[cfg(test)]

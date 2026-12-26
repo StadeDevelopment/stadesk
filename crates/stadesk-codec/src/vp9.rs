@@ -21,6 +21,7 @@ const MILLISECOND_TIMEBASE: c_int = 1000;
 const CYCLIC_REFRESH_AQ: c_int = 3;
 const MIN_TILE_WIDTH: u32 = 256;
 const MAX_THREADS: u32 = 8;
+const MAX_QUANTIZER: u32 = 63;
 const MAX_SPEED: i32 = 9;
 const DEFAULT_SPEED: i32 = 9;
 const DEFAULT_USAGE: c_uint = 0;
@@ -244,6 +245,21 @@ impl Vp9Encoder {
         self.config.rc_target_bitrate = bitrate_kbps;
         let status = unsafe { vpx_codec_enc_config_set(self.context.as_mut_ptr(), &self.config) };
         libvpx_result(status, Some(self.context.as_ref()), "bitrate change")
+    }
+
+    pub fn set_quantizer_range(&mut self, finest: u32, coarsest: u32) -> Result<(), CodecError> {
+        if finest > coarsest || coarsest > MAX_QUANTIZER {
+            return Err(CodecError::InvalidSetting(
+                "quantizers must be ordered between 0 and 63",
+            ));
+        }
+        if (self.config.rc_min_quantizer, self.config.rc_max_quantizer) == (finest, coarsest) {
+            return Ok(());
+        }
+        self.config.rc_min_quantizer = finest;
+        self.config.rc_max_quantizer = coarsest;
+        let status = unsafe { vpx_codec_enc_config_set(self.context.as_mut_ptr(), &self.config) };
+        libvpx_result(status, Some(self.context.as_ref()), "quantizer change")
     }
 
     pub fn encode(

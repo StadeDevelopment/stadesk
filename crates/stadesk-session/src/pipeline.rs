@@ -18,6 +18,10 @@ const REFINEMENTS: u32 = 30;
 const REFINEMENT_INTERVAL: Duration = Duration::from_millis(40);
 const IDLE_INTERVAL: Duration = Duration::from_secs(2);
 const CONGESTED_STARTUP_FACTOR: u32 = 4;
+const FULL_QUANTIZERS: (u32, u32) = (0, 63);
+const COARSE_QUANTIZERS: (u32, u32) = (54, 63);
+const SHARP_QUANTIZERS: (u32, u32) = (0, 30);
+const LINK_PROOF: Duration = Duration::from_millis(70);
 const STARTUP_KEYFRAMES: [Duration; 2] = [Duration::from_millis(1_500), Duration::from_secs(5)];
 
 pub(crate) struct RateControl {
@@ -25,6 +29,7 @@ pub(crate) struct RateControl {
     bitrate: u32,
     period_started: Instant,
     blocked: Duration,
+    held: Duration,
     bytes: usize,
     congested_at: Option<Instant>,
 }
@@ -36,6 +41,7 @@ impl RateControl {
             bitrate: ceiling,
             period_started: now,
             blocked: Duration::ZERO,
+            held: Duration::ZERO,
             bytes: 0,
             congested_at: None,
         }
@@ -43,6 +49,10 @@ impl RateControl {
 
     pub(crate) fn blocked_for(&mut self, blocked: Duration) {
         self.blocked += blocked;
+    }
+
+    pub(crate) fn held_for(&mut self, held: Duration) {
+        self.held += held;
     }
 
     fn congested(&self, now: Instant) -> bool {
@@ -67,15 +77,20 @@ impl RateControl {
         }
         let seconds = period.as_secs_f64();
         let blocked_share = self.blocked.as_secs_f64() / seconds;
+        let held_share = self.held.as_secs_f64() / seconds;
         let delivered_kbps = self.bytes as f64 * 8.0 / 1000.0 / seconds;
         self.period_started = now;
         self.blocked = Duration::ZERO;
+        self.held = Duration::ZERO;
         self.bytes = 0;
         let current = f64::from(self.bitrate);
         let wanted = if blocked_share > CONGESTED_SHARE {
             self.congested_at = Some(now);
             (current * 0.85).min(delivered_kbps * 0.8)
-        } else if blocked_share < CLEAR_SHARE
+        } else if held_share > CONGESTED_SHARE {
+            self.congested_at = Some(now);
+            current * 0.85
+        } else if blocked_share + held_share < CLEAR_SHARE
             && self
                 .congested_at
                 .is_none_or(|at| now.duration_since(at) >= RECOVERY_DELAY)
@@ -114,6 +129,7 @@ pub(crate) struct Pipeline {
     stream_started: Instant,
     startup_keyframes: usize,
     viewer_recovers: bool,
+    coarse_since: Option<Instant>,
 }
 
 impl Pipeline {
@@ -128,6 +144,7 @@ impl Pipeline {
             stream_started: now,
             startup_keyframes: 0,
             viewer_recovers: false,
+            coarse_since: None,
         }
     }
 
@@ -137,6 +154,10 @@ impl Pipeline {
 
     pub(crate) fn blocked_for(&mut self, blocked: Duration) {
         self.rate.blocked_for(blocked);
+    }
+
+    pub(crate) fn held_for(&mut self, held: Duration) {
+        self.rate.held_for(held);
     }
 
     pub(crate) fn pause(&self, now: Instant) -> Duration {
@@ -258,6 +279,10 @@ impl Pipeline {
         let force = startup || (keyframe_wanted && self.may_force_keyframe(begun));
         let bitrate = self.rate.update(begun);
         let limited = self.rate.limited();
+        let strained = limited || self.rate.congested(begun);
+        let proven = self
+            .coarse_since
+            .is_some_and(|since| begun.duration_since(since) >= LINK_PROOF);
         let speed = self.tempo.choose_speed(begun, limited);
         let Some(active) = self.active.as_mut() else {
             return Ok(Encoded {
@@ -271,6 +296,16 @@ impl Pipeline {
         if let Some(speed) = speed {
             active.encoder.set_speed(speed)?;
         }
+        let coarse = resized.is_some() || (force && strained);
+        let sharp = !coarse && !strained && proven;
+        let (finest, coarsest) = if coarse {
+            COARSE_QUANTIZERS
+        } else if sharp {
+            SHARP_QUANTIZERS
+        } else {
+            FULL_QUANTIZERS
+        };
+        active.encoder.set_quantizer_range(finest, coarsest)?;
         let packets = active.encoder.encode(&active.image, timestamp_ms, force)?;
         self.rate
             .sent(packets.iter().map(|packet| packet.data.len()).sum());
@@ -278,6 +313,12 @@ impl Pipeline {
         if packets.iter().any(|packet| packet.keyframe) {
             self.last_keyframe = Some(finished);
             self.startup_keyframes += usize::from(startup);
+        }
+        if coarse {
+            self.coarse_since = Some(finished);
+            self.refinements = REFINEMENTS;
+        } else if sharp || strained {
+            self.coarse_since = None;
         }
         self.last_encoded = Some(finished);
         self.tempo.finished(begun, finished, limited);
@@ -432,5 +473,77 @@ mod tests {
             rate.update(now);
         }
         assert_eq!(rate.bitrate, MIN_BITRATE_KBPS);
+    }
+
+    fn detailed_frame() -> CapturedFrame {
+        let (width, height) = (640u32, 360u32);
+        let mut value = 7u32;
+        let bgra = (0..width * height)
+            .flat_map(|_| {
+                value = value.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+                [(value >> 24) as u8; 4]
+            })
+            .collect();
+        CapturedFrame {
+            width,
+            height,
+            bgra,
+        }
+    }
+
+    fn bytes(encoded: &Encoded) -> usize {
+        encoded.packets.iter().map(|packet| packet.data.len()).sum()
+    }
+
+    #[test]
+    fn a_free_link_sharpens_the_coarse_first_picture_at_once() {
+        let mut pipeline = Pipeline::new(Instant::now());
+        let first = pipeline
+            .changed(detailed_frame(), 0, false)
+            .unwrap()
+            .unwrap();
+        assert!(pipeline.coarse_since.is_some());
+        std::thread::sleep(LINK_PROOF);
+        let sharp = pipeline.unchanged(80, false).unwrap().unwrap();
+        assert!(pipeline.coarse_since.is_none());
+        assert_eq!(keyframes(&sharp), 0);
+        assert!(
+            bytes(&sharp) > bytes(&first),
+            "{} {}",
+            bytes(&sharp),
+            bytes(&first)
+        );
+        std::thread::sleep(REFINEMENT_INTERVAL);
+        let settled = pipeline.unchanged(120, false).unwrap().unwrap();
+        assert!(bytes(&settled) < bytes(&sharp) / 4);
+    }
+
+    #[test]
+    fn a_strained_link_never_receives_the_large_sharpening_frame() {
+        let mut pipeline = Pipeline::new(Instant::now());
+        let first = pipeline
+            .changed(detailed_frame(), 0, false)
+            .unwrap()
+            .unwrap();
+        pipeline.blocked_for(RATE_PERIOD);
+        std::thread::sleep(LINK_PROOF);
+        let next = pipeline.unchanged(80, false).unwrap().unwrap();
+        assert!(pipeline.coarse_since.is_none());
+        assert!(
+            bytes(&next) < bytes(&first),
+            "{} {}",
+            bytes(&next),
+            bytes(&first)
+        );
+    }
+
+    #[test]
+    fn a_held_link_lowers_the_bitrate_step_by_step() {
+        let start = Instant::now();
+        let mut rate = RateControl::new(4_000, start);
+        rate.held_for(Duration::from_millis(400));
+        assert_eq!(rate.update(start + RATE_PERIOD), Some(3_400));
+        assert!(rate.congested(start + RATE_PERIOD));
+        assert_eq!(rate.update(start + RATE_PERIOD * 2), None);
     }
 }

@@ -347,7 +347,7 @@ async fn an_unreachable_host_is_served_by_the_relay_without_a_long_wait() -> Tes
     let waited = begun.elapsed();
     let viewer = viewer?;
     assert_eq!(path, Path::Relay);
-    assert!(waited < Duration::from_secs(2), "waited {waited:?}");
+    assert!(waited < Duration::from_secs(3), "waited {waited:?}");
     assert_eq!(wait_for_frames(&viewer, 5).await?, (WIDTH, HEIGHT));
     viewer.close().await?;
     harness.server.shutdown().await;

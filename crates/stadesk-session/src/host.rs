@@ -13,6 +13,7 @@ use tokio::time::timeout;
 use crate::error::SessionError;
 use crate::input_queue::{InputCommand, InputQueue};
 use crate::keyframe_demand::{KeyframeDemand, RequestReader};
+use crate::link_gauge::{LinkGauge, WINDOW_INTERVAL, fit_send_window};
 use crate::message::{ByeReason, CODEC_VP9, ControllerMessage, HostMessage};
 use crate::pipeline::{Encoded, Pipeline};
 use crate::source::{DesktopProvider, InputSink};
@@ -21,6 +22,7 @@ const ACCESS_TIMEOUT: Duration = Duration::from_secs(30);
 const PROMPT_TIMEOUT: Duration = Duration::from_secs(60);
 const MAX_ACCESS_ATTEMPTS: u32 = 3;
 const CAPTURE_POLL: Duration = Duration::from_millis(100);
+const HOLD_STEP: Duration = Duration::from_millis(10);
 
 pub type Approval = Pin<Box<dyn Future<Output = bool> + Send>>;
 
@@ -165,6 +167,7 @@ fn stream_messages(encoded: Encoded) -> Vec<HostMessage> {
 fn run_capture(
     provider: Arc<dyn DesktopProvider>,
     links: CaptureLinks,
+    mut gauge: LinkGauge,
     runtime: &tokio::runtime::Handle,
 ) -> ByeReason {
     let CaptureLinks {
@@ -204,6 +207,12 @@ fn run_capture(
             break ByeReason::Normal;
         }
         let waiting = Instant::now();
+        let hold = gauge.hold(waiting);
+        if !hold.is_zero() {
+            std::thread::sleep(hold.min(HOLD_STEP));
+            pipeline.held_for(waiting.elapsed());
+            continue;
+        }
         let slot = runtime.block_on(async { timeout(CAPTURE_POLL, frames.reserve()).await });
         pipeline.blocked_for(waiting.elapsed());
         let slot = match slot {
@@ -244,6 +253,7 @@ fn run_capture(
             input.push(InputCommand::Resize(width, height));
         }
         slot.send(stream_messages(encoded));
+        gauge.sent(Instant::now());
     };
     input.close();
     drop(source);
@@ -255,6 +265,7 @@ fn run_capture(
 
 pub async fn serve(
     channel: SecureChannel,
+    connection: quinn::Connection,
     settings: &HostSettings,
 ) -> Result<ByeReason, SessionError> {
     let peer = channel.peer().clone();
@@ -280,7 +291,9 @@ pub async fn serve(
     };
     let provider = Arc::clone(&settings.provider);
     let runtime = tokio::runtime::Handle::current();
-    let capture = tokio::task::spawn_blocking(move || run_capture(provider, links, &runtime));
+    let gauge = LinkGauge::new(connection.clone());
+    let capture =
+        tokio::task::spawn_blocking(move || run_capture(provider, links, gauge, &runtime));
     let input_status = status_receiver.await.unwrap_or(Err(DesktopError::Stopped(
         "the capture thread ended before opening the desktop".to_owned(),
     )));
@@ -293,6 +306,12 @@ pub async fn serve(
             }
         }
         Ok::<(), SessionError>(())
+    };
+    let fitting = async {
+        loop {
+            fit_send_window(&connection);
+            tokio::time::sleep(WINDOW_INTERVAL).await;
+        }
     };
     let incoming = async {
         let mut requests = RequestReader::default();
@@ -315,6 +334,7 @@ pub async fn serve(
     let outcome = tokio::select! {
         result = outgoing => result,
         result = incoming => result,
+        () = fitting => Ok(()),
     };
     stop.store(true, Ordering::Release);
     input.close();

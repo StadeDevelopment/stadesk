@@ -3,7 +3,6 @@ mod error;
 mod host;
 mod input_queue;
 mod keyframe_demand;
-mod link_gauge;
 mod message;
 mod pipeline;
 mod source;

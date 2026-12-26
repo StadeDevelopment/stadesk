@@ -6,14 +6,16 @@ use std::time::{Duration, Instant};
 
 use stadesk_core::{AccessDecision, AccessGate, AccessResponse, PublicIdentity, StaDeskId};
 use stadesk_desktop::DesktopError;
-use stadesk_net::{SecureChannel, SecureReceiver, SecureSender};
+use stadesk_net::{
+    LinkGauge, SecureChannel, SecureReceiver, SecureSender, SendWindow, WINDOW_INTERVAL,
+    WriteActivity,
+};
 use tokio::sync::mpsc;
 use tokio::time::timeout;
 
 use crate::error::SessionError;
 use crate::input_queue::{InputCommand, InputQueue};
 use crate::keyframe_demand::{KeyframeDemand, RequestReader};
-use crate::link_gauge::{LinkGauge, WINDOW_INTERVAL, fit_send_window};
 use crate::message::{ByeReason, CODEC_VP9, ControllerMessage, HostMessage};
 use crate::pipeline::{Encoded, Pipeline};
 use crate::source::{DesktopProvider, InputSink};
@@ -299,17 +301,19 @@ pub async fn serve(
     )));
     settings.delegate.session_started(peer_id, input_status);
 
+    let activity = WriteActivity::default();
     let outgoing = async {
         while let Some(messages) = frame_receiver.recv().await {
             for message in &messages {
-                send_message(&mut sender, message).await?;
+                activity.during(send_message(&mut sender, message)).await?;
             }
         }
         Ok::<(), SessionError>(())
     };
     let fitting = async {
+        let mut window = SendWindow::new(connection.clone());
         loop {
-            fit_send_window(&connection);
+            window.fit(Instant::now(), &activity);
             tokio::time::sleep(WINDOW_INTERVAL).await;
         }
     };

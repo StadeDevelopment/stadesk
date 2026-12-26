@@ -119,6 +119,14 @@ pub async fn run(options: &Options) -> Result<Value, Box<dyn Error + Send + Sync
             .map_or(server.local_address(), |wire| wire.address),
         fingerprint: server.fingerprint(),
     };
+    let host_server_address = if options.viewer_side_only {
+        ServerAddress {
+            address: server.local_address(),
+            fingerprint: server.fingerprint(),
+        }
+    } else {
+        server_address
+    };
     let mut gate = AccessGate::new(AccessMethods {
         accept_prompt: false,
         one_time_password: false,
@@ -132,7 +140,7 @@ pub async fn run(options: &Options) -> Result<Value, Box<dyn Error + Send + Sync
     let public = identity.public().clone();
     let host = HostService::start(
         bind_host_endpoint(localhost)?,
-        server_address,
+        host_server_address,
         identity,
         Arc::new(HostSettings {
             gate: Arc::new(Mutex::new(gate)),
@@ -340,6 +348,7 @@ pub async fn run(options: &Options) -> Result<Value, Box<dyn Error + Send + Sync
         "decoder_delay_ms": options.decoder_delay.as_millis() as u64,
         "delay_ms": options.delay.as_millis() as u64,
         "bandwidth_kbps": options.bandwidth_kbps,
+        "slow_side": if options.viewer_side_only { "viewer" } else { "both" },
         "connect_ms": connected_ms,
         "first_packet_ms": seen.first_packet_ms,
         "first_decoded_ms": seen.first_decoded_ms,

@@ -28,6 +28,7 @@ pub struct Options {
     pub route: Route,
     pub delay: Duration,
     pub bandwidth_kbps: Option<u64>,
+    pub viewer_side_only: bool,
     pub viewer: ViewerModel,
     pub decoder_delay: Duration,
     pub threads: Option<u32>,
@@ -51,6 +52,7 @@ impl Options {
             route: Route::Automatic,
             delay: Duration::ZERO,
             bandwidth_kbps: None,
+            viewer_side_only: false,
             viewer: ViewerModel::Ready,
             decoder_delay: Duration::ZERO,
             threads: None,
@@ -88,6 +90,13 @@ impl Options {
                 }
                 "--delay-ms" => options.delay = Duration::from_millis(number()?),
                 "--bandwidth-kbps" => options.bandwidth_kbps = Some(number()?),
+                "--slow-side" => {
+                    options.viewer_side_only = match value.as_str() {
+                        "both" => false,
+                        "viewer" => true,
+                        _ => return Err("slow side must be both or viewer".to_owned()),
+                    }
+                }
                 "--viewer" => {
                     options.viewer = match value.as_str() {
                         "ready" => ViewerModel::Ready,

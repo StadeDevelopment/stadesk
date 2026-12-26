@@ -1,4 +1,5 @@
 mod pins;
+mod relay;
 
 use std::collections::HashMap;
 use std::net::{IpAddr, SocketAddr};
@@ -15,6 +16,8 @@ use stadesk_net::{
 use tokio::sync::mpsc;
 use tokio::task::JoinHandle;
 use tokio::time::timeout;
+
+use relay::{RelayCount, Source};
 
 pub use pins::{PinCheck, PinStore, default_path as default_pin_path};
 
@@ -93,8 +96,14 @@ struct HostEntry {
     requests: mpsc::Sender<ServerMessage>,
 }
 
+struct Party {
+    connection: Connection,
+    relays: Arc<RelayCount>,
+}
+
 struct WaitingParty {
     role: RelayRole,
+    party: Party,
     send: SendStream,
     recv: RecvStream,
 }
@@ -183,9 +192,11 @@ async fn serve_connection(incoming: Incoming, state: Arc<State>) {
     let Ok(connection) = incoming.await else {
         return;
     };
+    let relays = Arc::new(RelayCount::default());
     while let Ok((send, recv)) = connection.accept_bi().await {
         tokio::spawn(serve_stream(
             connection.clone(),
+            Arc::clone(&relays),
             send,
             recv,
             Arc::clone(&state),
@@ -195,6 +206,7 @@ async fn serve_connection(incoming: Incoming, state: Arc<State>) {
 
 async fn serve_stream(
     connection: Connection,
+    relays: Arc<RelayCount>,
     send: SendStream,
     mut recv: RecvStream,
     state: Arc<State>,
@@ -205,7 +217,8 @@ async fn serve_stream(
         }
         ClientMessage::Connect { target } => serve_connect(connection, send, target, state).await,
         ClientMessage::RelayJoin { token, role } => {
-            serve_relay(send, recv, token, role, state).await
+            let party = Party { connection, relays };
+            serve_relay(party, send, recv, token, role, state).await
         }
         ClientMessage::Proof { .. } => Err(NetError::UnexpectedMessage),
     }
@@ -344,6 +357,7 @@ enum RelayJoin {
 }
 
 async fn serve_relay(
+    party: Party,
     mut send: SendStream,
     recv: RecvStream,
     token: SessionToken,
@@ -351,24 +365,29 @@ async fn serve_relay(
     state: Arc<State>,
 ) -> Result<(), NetError> {
     let now = Instant::now();
-    let (join, recv) = {
+    let (join, party, recv) = {
         let mut relays = lock(&state.relays);
         match relays.get_mut(&token) {
             Some(slot) if slot.expires > now => match slot.waiting.take() {
                 None => {
-                    slot.waiting = Some(WaitingParty { role, send, recv });
+                    slot.waiting = Some(WaitingParty {
+                        role,
+                        party,
+                        send,
+                        recv,
+                    });
                     return Ok(());
                 }
                 Some(other) if other.role != role => {
                     relays.remove(&token);
-                    (RelayJoin::Paired(other), recv)
+                    (RelayJoin::Paired(other), party, recv)
                 }
                 Some(other) => {
                     slot.waiting = Some(other);
-                    (RelayJoin::Rejected, recv)
+                    (RelayJoin::Rejected, party, recv)
                 }
             },
-            _ => (RelayJoin::Rejected, recv),
+            _ => (RelayJoin::Rejected, party, recv),
         }
     };
     let mut other = match join {
@@ -380,11 +399,27 @@ async fn serve_relay(
     };
     send_server_message(&mut send, &ServerMessage::RelayReady).await?;
     send_server_message(&mut other.send, &ServerMessage::RelayReady).await?;
-    tokio::join!(pipe(recv, other.send), pipe(other.recv, send));
+    let _here = party.relays.enter();
+    let _there = other.party.relays.enter();
+    tokio::join!(
+        relay::pipe(
+            Source {
+                connection: party.connection.clone(),
+                stream: recv,
+                relays: &party.relays,
+            },
+            other.party.connection.clone(),
+            other.send,
+        ),
+        relay::pipe(
+            Source {
+                connection: other.party.connection.clone(),
+                stream: other.recv,
+                relays: &other.party.relays,
+            },
+            party.connection.clone(),
+            send,
+        ),
+    );
     Ok(())
-}
-
-async fn pipe(mut from: RecvStream, mut to: SendStream) {
-    let _ = tokio::io::copy(&mut from, &mut to).await;
-    let _ = to.finish();
 }

@@ -9,7 +9,7 @@ use std::process::ExitCode;
 use options::Options;
 
 const USAGE: &str = "usage: stadesk-lab <session|host|app|capture> [--scene static|mouse|typing|motion|video|resize] \
-[--size WxH] [--seconds N] [--route direct|relay] [--delay-ms N] [--bandwidth-kbps N] \
+[--size WxH] [--seconds N] [--route direct|relay] [--delay-ms N] [--bandwidth-kbps N] [--slow-side both|viewer] \
 [--viewer ready|legacy|late] [--decoder-delay-ms N] [--threads N] [--speed 0-9] [--capture-fps N] [--repeat N] [--record FILE] [--app BINARY] [--host-app BINARY] [--work DIR]";
 
 #[tokio::main]

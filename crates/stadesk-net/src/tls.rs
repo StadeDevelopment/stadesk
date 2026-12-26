@@ -17,6 +17,7 @@ use stadesk_core::{Blake2b256Hasher, SERVER_FINGERPRINT_LEN};
 use zeroize::Zeroizing;
 
 use crate::error::NetError;
+use crate::link::IDLE_WINDOW;
 
 pub const ALPN: &[u8] = b"stadesk/1";
 pub const SERVER_NAME: &str = "stadesk";
@@ -29,7 +30,7 @@ const IDLE_TIMEOUT: Duration = Duration::from_secs(30);
 const SERVER_ROUND_TRIP: Duration = Duration::from_millis(333);
 const PEER_ROUND_TRIP: Duration = Duration::from_millis(100);
 const SEND_WINDOW: u64 = 256 * 1024;
-const STREAM_RECEIVE_WINDOW: u32 = 512 * 1024;
+pub const RECEIVE_WINDOW: u32 = 512 * 1024;
 
 #[derive(Clone, Copy, PartialEq, Eq, Hash)]
 pub struct ServerFingerprint([u8; SERVER_FINGERPRINT_LEN]);
@@ -164,16 +165,16 @@ fn provider() -> Arc<CryptoProvider> {
     Arc::new(ring::default_provider())
 }
 
-fn transport(initial_round_trip: Duration) -> Arc<TransportConfig> {
+fn transport(initial_round_trip: Duration) -> TransportConfig {
     let mut transport = TransportConfig::default();
     transport.initial_rtt(initial_round_trip);
     transport.send_window(SEND_WINDOW);
-    transport.stream_receive_window(quinn::VarInt::from_u32(STREAM_RECEIVE_WINDOW));
+    transport.stream_receive_window(quinn::VarInt::from_u32(RECEIVE_WINDOW));
     transport.keep_alive_interval(Some(KEEP_ALIVE));
     transport.max_idle_timeout(Some(
         IdleTimeout::try_from(IDLE_TIMEOUT).expect("30 seconds is a valid QUIC idle timeout"),
     ));
-    Arc::new(transport)
+    transport
 }
 
 pub fn server_config(certificate: &ServerCertificate) -> Result<quinn::ServerConfig, NetError> {
@@ -186,7 +187,9 @@ pub fn server_config(certificate: &ServerCertificate) -> Result<quinn::ServerCon
         )?;
     tls.alpn_protocols = vec![ALPN.to_vec()];
     let mut config = quinn::ServerConfig::with_crypto(Arc::new(QuicServerConfig::try_from(tls)?));
-    config.transport_config(transport(SERVER_ROUND_TRIP));
+    let mut transport = transport(SERVER_ROUND_TRIP);
+    transport.receive_window(quinn::VarInt::from_u32(IDLE_WINDOW));
+    config.transport_config(Arc::new(transport));
     Ok(config)
 }
 
@@ -201,7 +204,7 @@ fn client_config(
         .with_no_client_auth();
     tls.alpn_protocols = vec![ALPN.to_vec()];
     let mut config = quinn::ClientConfig::new(Arc::new(QuicClientConfig::try_from(tls)?));
-    config.transport_config(transport(initial_round_trip));
+    config.transport_config(Arc::new(transport(initial_round_trip)));
     Ok(config)
 }
 

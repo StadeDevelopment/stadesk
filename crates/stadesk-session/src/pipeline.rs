@@ -20,7 +20,7 @@ const IDLE_INTERVAL: Duration = Duration::from_secs(2);
 const CONGESTED_STARTUP_FACTOR: u32 = 4;
 const FULL_QUANTIZERS: (u32, u32) = (0, 63);
 const COARSE_QUANTIZERS: (u32, u32) = (54, 63);
-const SHARP_QUANTIZERS: (u32, u32) = (0, 30);
+const SHARPENING_QUANTIZERS: [(u32, u32); 3] = [(42, 50), (32, 40), (0, 30)];
 const LINK_PROOF: Duration = Duration::from_millis(70);
 const STARTUP_KEYFRAMES: [Duration; 2] = [Duration::from_millis(1_500), Duration::from_secs(5)];
 
@@ -119,6 +119,12 @@ pub(crate) struct Encoded {
     pub(crate) packets: Vec<EncodedFrame>,
 }
 
+#[derive(Clone, Copy)]
+struct Sharpening {
+    since: Instant,
+    step: usize,
+}
+
 pub(crate) struct Pipeline {
     active: Option<Active>,
     rate: RateControl,
@@ -129,7 +135,7 @@ pub(crate) struct Pipeline {
     stream_started: Instant,
     startup_keyframes: usize,
     viewer_recovers: bool,
-    coarse_since: Option<Instant>,
+    sharpening: Option<Sharpening>,
 }
 
 impl Pipeline {
@@ -144,7 +150,7 @@ impl Pipeline {
             stream_started: now,
             startup_keyframes: 0,
             viewer_recovers: false,
-            coarse_since: None,
+            sharpening: None,
         }
     }
 
@@ -281,8 +287,8 @@ impl Pipeline {
         let limited = self.rate.limited();
         let strained = limited || self.rate.congested(begun);
         let proven = self
-            .coarse_since
-            .is_some_and(|since| begun.duration_since(since) >= LINK_PROOF);
+            .sharpening
+            .filter(|sharpening| begun.duration_since(sharpening.since) >= LINK_PROOF);
         let speed = self.tempo.choose_speed(begun, limited);
         let Some(active) = self.active.as_mut() else {
             return Ok(Encoded {
@@ -297,13 +303,14 @@ impl Pipeline {
             active.encoder.set_speed(speed)?;
         }
         let coarse = resized.is_some() || (force && strained);
-        let sharp = !coarse && !strained && proven;
+        let step = proven
+            .filter(|_| !coarse && !strained)
+            .map(|sharpening| sharpening.step);
         let (finest, coarsest) = if coarse {
             COARSE_QUANTIZERS
-        } else if sharp {
-            SHARP_QUANTIZERS
         } else {
-            FULL_QUANTIZERS
+            step.and_then(|step| SHARPENING_QUANTIZERS.get(step).copied())
+                .unwrap_or(FULL_QUANTIZERS)
         };
         active.encoder.set_quantizer_range(finest, coarsest)?;
         let packets = active.encoder.encode(&active.image, timestamp_ms, force)?;
@@ -315,10 +322,19 @@ impl Pipeline {
             self.startup_keyframes += usize::from(startup);
         }
         if coarse {
-            self.coarse_since = Some(finished);
+            self.sharpening = Some(Sharpening {
+                since: finished,
+                step: 0,
+            });
             self.refinements = REFINEMENTS;
-        } else if sharp || strained {
-            self.coarse_since = None;
+        } else if let Some(step) = step {
+            self.sharpening = (step + 1 < SHARPENING_QUANTIZERS.len()).then_some(Sharpening {
+                since: finished,
+                step: step + 1,
+            });
+            self.refinements = REFINEMENTS;
+        } else if strained {
+            self.sharpening = None;
         }
         self.last_encoded = Some(finished);
         self.tempo.finished(begun, finished, limited);
@@ -502,17 +518,16 @@ mod tests {
             .changed(detailed_frame(), 0, false)
             .unwrap()
             .unwrap();
-        assert!(pipeline.coarse_since.is_some());
-        std::thread::sleep(LINK_PROOF);
-        let sharp = pipeline.unchanged(80, false).unwrap().unwrap();
-        assert!(pipeline.coarse_since.is_none());
-        assert_eq!(keyframes(&sharp), 0);
-        assert!(
-            bytes(&sharp) > bytes(&first),
-            "{} {}",
-            bytes(&sharp),
-            bytes(&first)
-        );
+        let mut sharp = first;
+        let first = bytes(&sharp);
+        for step in 0..SHARPENING_QUANTIZERS.len() {
+            assert_eq!(pipeline.sharpening.map(|state| state.step), Some(step));
+            std::thread::sleep(LINK_PROOF);
+            sharp = pipeline.unchanged(80, false).unwrap().unwrap();
+            assert_eq!(keyframes(&sharp), 0);
+        }
+        assert!(pipeline.sharpening.is_none());
+        assert!(bytes(&sharp) > first, "{} {first}", bytes(&sharp));
         std::thread::sleep(REFINEMENT_INTERVAL);
         let settled = pipeline.unchanged(120, false).unwrap().unwrap();
         assert!(bytes(&settled) < bytes(&sharp) / 4);
@@ -528,7 +543,7 @@ mod tests {
         pipeline.blocked_for(RATE_PERIOD);
         std::thread::sleep(LINK_PROOF);
         let next = pipeline.unchanged(80, false).unwrap().unwrap();
-        assert!(pipeline.coarse_since.is_none());
+        assert!(pipeline.sharpening.is_none());
         assert!(
             bytes(&next) < bytes(&first),
             "{} {}",

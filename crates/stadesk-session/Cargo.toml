@@ -17,4 +17,4 @@ tokio = { version = "1.54.1", features = ["rt-multi-thread", "sync", "time", "ma
 [dev-dependencies]
 stadesk-codec = { version = "27.0.2", path = "../stadesk-codec" }
 stadesk-server = { version = "27.0.2", path = "../stadesk-server" }
-tokio = { version = "1.54.1", features = ["rt-multi-thread", "macros", "time"] }
+tokio = { version = "1.54.1", features = ["net", "rt-multi-thread", "macros", "time"] }

@@ -26,6 +26,8 @@ const FINGERPRINT_CHARS: usize = (SERVER_FINGERPRINT_LEN * 8).div_ceil(5);
 const FINGERPRINT_GROUP: usize = 4;
 const KEEP_ALIVE: Duration = Duration::from_secs(5);
 const IDLE_TIMEOUT: Duration = Duration::from_secs(30);
+const SERVER_ROUND_TRIP: Duration = Duration::from_millis(333);
+const PEER_ROUND_TRIP: Duration = Duration::from_millis(100);
 const SEND_WINDOW: u64 = 256 * 1024;
 const STREAM_RECEIVE_WINDOW: u32 = 512 * 1024;
 
@@ -162,8 +164,9 @@ fn provider() -> Arc<CryptoProvider> {
     Arc::new(ring::default_provider())
 }
 
-fn transport() -> Arc<TransportConfig> {
+fn transport(initial_round_trip: Duration) -> Arc<TransportConfig> {
     let mut transport = TransportConfig::default();
+    transport.initial_rtt(initial_round_trip);
     transport.send_window(SEND_WINDOW);
     transport.stream_receive_window(quinn::VarInt::from_u32(STREAM_RECEIVE_WINDOW));
     transport.keep_alive_interval(Some(KEEP_ALIVE));
@@ -183,11 +186,14 @@ pub fn server_config(certificate: &ServerCertificate) -> Result<quinn::ServerCon
         )?;
     tls.alpn_protocols = vec![ALPN.to_vec()];
     let mut config = quinn::ServerConfig::with_crypto(Arc::new(QuicServerConfig::try_from(tls)?));
-    config.transport_config(transport());
+    config.transport_config(transport(SERVER_ROUND_TRIP));
     Ok(config)
 }
 
-fn client_config(verifier: Arc<dyn ServerCertVerifier>) -> Result<quinn::ClientConfig, NetError> {
+fn client_config(
+    verifier: Arc<dyn ServerCertVerifier>,
+    initial_round_trip: Duration,
+) -> Result<quinn::ClientConfig, NetError> {
     let mut tls = rustls::ClientConfig::builder_with_provider(provider())
         .with_protocol_versions(&[&rustls::version::TLS13])?
         .dangerous()
@@ -195,24 +201,30 @@ fn client_config(verifier: Arc<dyn ServerCertVerifier>) -> Result<quinn::ClientC
         .with_no_client_auth();
     tls.alpn_protocols = vec![ALPN.to_vec()];
     let mut config = quinn::ClientConfig::new(Arc::new(QuicClientConfig::try_from(tls)?));
-    config.transport_config(transport());
+    config.transport_config(transport(initial_round_trip));
     Ok(config)
 }
 
 pub fn rendezvous_client_config(
     expected: ServerFingerprint,
 ) -> Result<quinn::ClientConfig, NetError> {
-    client_config(Arc::new(CertificateVerifier {
-        expected: Some(expected),
-        provider: provider(),
-    }))
+    client_config(
+        Arc::new(CertificateVerifier {
+            expected: Some(expected),
+            provider: provider(),
+        }),
+        SERVER_ROUND_TRIP,
+    )
 }
 
 pub fn peer_client_config() -> Result<quinn::ClientConfig, NetError> {
-    client_config(Arc::new(CertificateVerifier {
-        expected: None,
-        provider: provider(),
-    }))
+    client_config(
+        Arc::new(CertificateVerifier {
+            expected: None,
+            provider: provider(),
+        }),
+        PEER_ROUND_TRIP,
+    )
 }
 
 #[derive(Debug)]

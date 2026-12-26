@@ -1,3 +1,4 @@
+use std::future::Future;
 use std::net::SocketAddr;
 use std::sync::Arc;
 use std::time::Duration;
@@ -5,8 +6,8 @@ use std::time::Duration;
 use quinn::Endpoint;
 use stadesk_core::{Identity, PublicIdentity, StaDeskId};
 use stadesk_net::{
-    DirectAcceptor, HostRegistration, IncomingRequest, RelayRole, SecureChannel, ServerAddress,
-    connect_direct, join_relay, punch, request_connection,
+    DirectAcceptor, HostRegistration, IncomingRequest, NetError, RelayRole, SecureChannel,
+    ServerAddress, connect_direct, join_relay, punch, request_connection,
 };
 use tokio::sync::watch;
 use tokio::task::JoinHandle;
@@ -16,6 +17,7 @@ use crate::error::SessionError;
 use crate::host::{HostSettings, serve};
 
 const DIRECT_ATTEMPT: Duration = Duration::from_secs(3);
+const DIRECT_HEAD_START: Duration = Duration::from_millis(1_200);
 const DIRECT_WAIT: Duration = Duration::from_secs(10);
 const RECONNECT_MIN: Duration = Duration::from_secs(1);
 const RECONNECT_MAX: Duration = Duration::from_secs(30);
@@ -90,15 +92,48 @@ async fn connect_with_pin(
         }
     };
     let (server_connection, offer) = request_connection(endpoint, server, target).await?;
-    if route == Route::Automatic
-        && let Ok(direct) = connect_direct(endpoint, offer.host, offer.token, DIRECT_ATTEMPT).await
-    {
+    let direct = async {
+        let direct = connect_direct(endpoint, offer.host, offer.token, DIRECT_ATTEMPT).await?;
         let channel = secure(direct.send, direct.recv).await?;
-        return Ok((channel, Path::Direct, LinkMonitor(direct.connection)));
+        Ok((channel, Path::Direct, LinkMonitor(direct.connection)))
+    };
+    let relay = async {
+        let (send, recv) =
+            join_relay(&server_connection, offer.token, RelayRole::Controller).await?;
+        let channel = secure(send, recv).await?;
+        Ok((channel, Path::Relay, LinkMonitor(server_connection.clone())))
+    };
+    match route {
+        Route::Automatic => first_answer(direct, relay).await,
+        Route::RelayOnly => relay.await,
     }
-    let (send, recv) = join_relay(&server_connection, offer.token, RelayRole::Controller).await?;
-    let channel = secure(send, recv).await?;
-    Ok((channel, Path::Relay, LinkMonitor(server_connection)))
+    .map_err(SessionError::from)
+}
+
+fn is_final(error: &NetError) -> bool {
+    matches!(error, NetError::Core(_))
+}
+
+async fn first_answer<T>(
+    direct: impl Future<Output = Result<T, NetError>>,
+    relay: impl Future<Output = Result<T, NetError>>,
+) -> Result<T, NetError> {
+    tokio::pin!(direct, relay);
+    match timeout(DIRECT_HEAD_START, &mut direct).await {
+        Ok(Err(error)) if !is_final(&error) => return relay.await,
+        Ok(answer) => return answer,
+        Err(_) => {}
+    }
+    tokio::select! {
+        answer = &mut direct => match answer {
+            Err(error) if !is_final(&error) => relay.await,
+            answer => answer,
+        },
+        answer = &mut relay => match answer {
+            Err(error) if !is_final(&error) => direct.await.map_err(|_| error),
+            answer => answer,
+        },
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -227,4 +262,57 @@ async fn handle_request(context: RequestContext, request: IncomingRequest) {
         return;
     };
     let _ = serve(channel, &context.settings).await;
+}
+
+#[cfg(test)]
+mod tests {
+    use std::future::pending;
+
+    use stadesk_core::CoreError;
+
+    use super::*;
+
+    async fn after<T>(milliseconds: u64, answer: T) -> T {
+        tokio::time::sleep(Duration::from_millis(milliseconds)).await;
+        answer
+    }
+
+    fn identity_mismatch() -> NetError {
+        NetError::Core(CoreError::IdentityMismatch)
+    }
+
+    #[tokio::test]
+    async fn a_working_direct_path_never_touches_the_relay() {
+        let relay = async { panic!("the relay was used") };
+        assert_eq!(first_answer(after(20, Ok(1)), relay).await.unwrap(), 1);
+    }
+
+    #[tokio::test]
+    async fn a_refused_direct_path_starts_the_relay_at_once() {
+        let begun = std::time::Instant::now();
+        let direct = after(1, Err(NetError::Timeout));
+        assert_eq!(first_answer(direct, after(1, Ok(2))).await.unwrap(), 2);
+        assert!(begun.elapsed() < DIRECT_HEAD_START);
+    }
+
+    #[tokio::test]
+    async fn the_path_the_host_answers_wins_the_race() {
+        let head_start = DIRECT_HEAD_START.as_millis() as u64;
+        assert_eq!(first_answer(pending(), after(1, Ok(2))).await.unwrap(), 2);
+        let late_direct = after(head_start + 50, Ok(1));
+        assert_eq!(first_answer(late_direct, pending()).await.unwrap(), 1);
+        let late_direct = after(head_start + 50, Ok(1));
+        let relay = after(1, Err(NetError::RelayRejected));
+        assert_eq!(first_answer(late_direct, relay).await.unwrap(), 1);
+    }
+
+    #[tokio::test]
+    async fn a_wrong_identity_ends_the_attempt_instead_of_trying_the_other_path() {
+        let relay = async { panic!("the relay was used") };
+        let direct = after(1, Err::<i32, _>(identity_mismatch()));
+        assert!(matches!(
+            first_answer(direct, relay).await,
+            Err(NetError::Core(_))
+        ));
+    }
 }

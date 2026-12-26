@@ -16,6 +16,7 @@ use stadesk_session::{
     HostSettings, HostStatus, InputSink, OpenedDesktop, Path, Route, SessionError, StreamEvent,
     ViewerSession, connect,
 };
+use tokio::net::UdpSocket;
 use tokio::time::timeout;
 
 type TestResult<T = ()> = Result<T, Box<dyn Error + Send + Sync>>;
@@ -119,6 +120,40 @@ fn localhost() -> SocketAddr {
 }
 
 async fn harness(methods: AccessMethods, approve: bool, fail_capture: bool) -> TestResult<Harness> {
+    harness_behind(methods, approve, fail_capture, false).await
+}
+
+async fn server_only_link(server: SocketAddr) -> TestResult<SocketAddr> {
+    let host_side = UdpSocket::bind(localhost()).await?;
+    let server_side = UdpSocket::bind(localhost()).await?;
+    let address = host_side.local_addr()?;
+    tokio::spawn(async move {
+        let mut host = None;
+        let mut outgoing = [0u8; 2048];
+        let mut incoming = [0u8; 2048];
+        loop {
+            tokio::select! {
+                Ok((length, from)) = host_side.recv_from(&mut outgoing) => {
+                    host = Some(from);
+                    let _ = server_side.send_to(&outgoing[..length], server).await;
+                }
+                Ok((length, from)) = server_side.recv_from(&mut incoming) => {
+                    if from == server && let Some(host) = host {
+                        let _ = host_side.send_to(&incoming[..length], host).await;
+                    }
+                }
+            }
+        }
+    });
+    Ok(address)
+}
+
+async fn harness_behind(
+    methods: AccessMethods,
+    approve: bool,
+    fail_capture: bool,
+    server_only: bool,
+) -> TestResult<Harness> {
     let certificate = ServerCertificate::generate()?;
     let server = RunningServer::start(localhost(), &certificate)?;
     let server_address = ServerAddress {
@@ -143,9 +178,17 @@ async fn harness(methods: AccessMethods, approve: bool, fail_capture: bool) -> T
     let host_identity = Arc::new(Identity::generate()?);
     let host_id = host_identity.id();
     let host_public = host_identity.public().clone();
+    let host_server_address = if server_only {
+        ServerAddress {
+            address: server_only_link(server_address.address).await?,
+            ..server_address
+        }
+    } else {
+        server_address
+    };
     let host = HostService::start(
         bind_host_endpoint(localhost())?,
-        server_address,
+        host_server_address,
         host_identity,
         Arc::new(settings),
     );
@@ -290,6 +333,21 @@ async fn relay_only_route_streams_video() -> TestResult {
     let (viewer, path) = open_viewer(&harness, Route::RelayOnly, Some(PASSWORD)).await?;
     let viewer = viewer?;
     assert_eq!(path, Path::Relay);
+    assert_eq!(wait_for_frames(&viewer, 5).await?, (WIDTH, HEIGHT));
+    viewer.close().await?;
+    harness.server.shutdown().await;
+    Ok(())
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn an_unreachable_host_is_served_by_the_relay_without_a_long_wait() -> TestResult {
+    let harness = harness_behind(password_only(), false, false, true).await?;
+    let begun = Instant::now();
+    let (viewer, path) = open_viewer(&harness, Route::Automatic, Some(PASSWORD)).await?;
+    let waited = begun.elapsed();
+    let viewer = viewer?;
+    assert_eq!(path, Path::Relay);
+    assert!(waited < Duration::from_secs(2), "waited {waited:?}");
     assert_eq!(wait_for_frames(&viewer, 5).await?, (WIDTH, HEIGHT));
     viewer.close().await?;
     harness.server.shutdown().await;
